@@ -81525,6 +81525,23 @@ class Stage {
     this.U.uSoap.value=soap;
     this.U.uDock.value=dock;this.U.uGrime.value=grime;this.U.uLabels.value=ink;
   }
+  releaseContext(bay){
+    // Three replaces its internal caches on restore. Detach the old GL
+    // disposal callbacks now, while their context is still lost. The images,
+    // typed arrays and material parameters remain available for the next draw.
+    const textures=new Set();
+    for(const uniforms of [this.U,this.cabin?.u,bay?.U]){
+      for(const {value} of Object.values(uniforms||{})){
+        if(value?.isTexture&&!value.isRenderTargetTexture)textures.add(value);
+      }
+    }
+    for(const tex of textures){tex.dispose();tex.needsUpdate=true;}
+    this.mirror.dispose();
+    this.cached?.geo.dispose();
+    this.cached?.reflection.dispose();
+    this.cabin?.cloud?.geometry.dispose();
+    this.reflectAt=-1;this.rev=-1;this.mirrorKey='';
+  }
   async open(n,pace=null,room=true){
     const key=++this.seq;
     const l=LEVELS[n-1];
@@ -85785,6 +85802,7 @@ class Game {
     window.addEventListener('hashchange',()=>this.openLink(location.hash.slice(1).toLowerCase()));
     this.s.canvas.addEventListener('webglcontextlost',event=>{
       event.preventDefault();this.lost=true;this.syncPause();this.input.releaseAll();this.bay.cancel();this.checkpoint();
+      this.s.releaseContext(this.bay.scene);
       this.ui.message('Перезапускаю графику…',30000);
     });
     this.s.canvas.addEventListener('webglcontextrestored',()=>{
