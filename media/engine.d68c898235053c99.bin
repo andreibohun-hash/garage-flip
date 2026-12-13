@@ -80381,6 +80381,8 @@ uniform sampler2D uPanel;
 uniform vec4 uDamage,uJobInfo,uBolts,uBodyOps,uDecalOps,uFinishOps,uDetailOps;
 uniform vec2 uPanelLens,uMountedScale;
 uniform vec4 uMounted;
+// The nozzle, scenery and small floor reflection have no repair masks.
+#ifndef AUXILIARY
 float treatment(float status,float mask){
   return status>.5?1.:status<-.5?0.:mask;
 }
@@ -80810,6 +80812,7 @@ vec3 workshop(vec3 colour,vec3 p,float show,float grain,float ao,vec3 sun){
   }
   return rallyPlate(colour,q,uJobInfo.x/uJobInfo.y,false,show,cloth,rubbed,grain,grit,oxide,light,intensity);
 }
+#endif
 vec3 triplanar(vec3 p,vec3 n){
   vec3 w=n*n;w*=w;w*=w;
   w/=max(.0001,w.x+w.y+w.z);
@@ -80822,6 +80825,7 @@ void main(){
   vec3 N=normalize(vN),V=normalize(cameraPosition-vP);
   if(dot(N,V)<0.)N=-N;
   vec3 base=vPaint;
+#ifndef PROP
   // Three independently priced cosmetic parts. The original factory
   // pinstripes stay on the hood. Optional marks live on the lower doors.
   if(uTool<.5&&vParam.y<20.){
@@ -80870,6 +80874,7 @@ void main(){
       }else type=type==22.?1.:0.;
     }
   }
+#endif
   float metallic=0.,rough=.25,emit=0.,clearcoat=.28;
   if(type==1.){metallic=1.;rough=.085;clearcoat=.84;}
   if(type==2.){rough=.78;clearcoat=.055;}
@@ -80904,6 +80909,7 @@ void main(){
   }
   if(vUV.x>.00001){
     vec2 sampleUV=vUV;
+#ifndef AUXILIARY
     if(type==17.&&uJobInfo.z==13.&&uMode==0.&&uPanelLens.x>0.){
       // A printed mark follows the damaged sheet. Transform a small lateral
       // displacement to the local decal axes using this triangle's UV Jacobian.
@@ -80922,6 +80928,7 @@ void main(){
         sampleUV+=ux*coords.x+uy*coords.y;
       }
     }
+#endif
     vec4 ink=type==17.?texture2D(uUnits,sampleUV):texture2D(uLabels,sampleUV);
     if(ink.a<.32)discard;
     base*=ink.rgb;
@@ -80944,6 +80951,7 @@ void main(){
   vec3 p=vP;
   vec3 grit=vec3(0.);
   float grain=texture2D(uDock,(vP.xy+vP.z*vec2(.761,.442))*(uTool>.5?6.7:1.04)).g-.50;
+#ifndef PROP
   if(uTool<.5&&vParam.y<20.){
     int i=clamp(int(vParam.y+.5),0,5);
     finish=uMode>0.?1.:(uMode<0.?0.:uDone[i]);
@@ -80959,6 +80967,17 @@ void main(){
     rinsed=uMode==0.&&uPhase>.5?1.:pass;
     clean=uMode==0.&&uPhase<2.5?0.:pass;
     wet=uMode==0.?max(max(mask.b,glow),rinsed*.37):finish*.49;
+#ifdef AUXILIARY
+    // At puddle resolution only the broad foam and soil masks survive.
+    if(uMode==0.&&uPhase>.5&&uPhase<3.5)
+      foam=uPhase<1.5?pass:uPhase<2.5?1.-.77*pass:.23*(1.-pass);
+    if(clean<.999){
+      float g=texture2D(uGrime,(p.xz+vec2(.33,.57)*p.y)*.553).g;
+      variation=sat(g*1.53-.041);
+      float layer=sat(.49+clod*.23-.109*p.y/uPad+(1.-ao)*.13-g);
+      mud=max(sat(.2+layer*2.7+.25*clod-.27*rinsed-.67*clean),uBuried*(1.-rinsed))*(1.-clean);
+    }
+#else
     if(uMode==0.&&uPhase>.5&&uPhase<3.5){
       if(uPhase<1.5){
         foam=pass;bloom=mask.g;
@@ -81052,9 +81071,12 @@ void main(){
       variation=sat(grit.g*1.53-.041);
       if(uLevel==7.||uLevel==9.)variation=sat(variation+.127*max(0.,N.y)+.062*p.y/uPad);
     }
+#endif
   }
+#endif
   // Motor lacquer and rubber have a finer orange-peel response than the clay.
   float bumps=grain*(uTool>.5?.034:.011)+mud*(grit.g-.36)*.38;
+#ifndef AUXILIARY
   if(uTool<.5&&wet>.07&&foam<.89&&uGrain>.5){
     // Isolated water beads and lens-like specular peaks, stable in object coordinates.
     vec2 grid=vec2(p.x+p.z*.876,p.y+.49*p.z*abs(N.y))*49.;
@@ -81067,6 +81089,7 @@ void main(){
     bumps+=(offset.x+offset.y)*.983*body;
     catchlight=.51*(1.-smoothstep(.022,.097,length(offset+vec2(.048,-.073))))*coverage-.086*body;
   }
+#endif
   N=normalize(N+vec3(bumps,bumps*.75,-bumps*.8));
   float ndv=sat(dot(N,V));
   float fres=pow5(1.-ndv);
@@ -81101,6 +81124,7 @@ void main(){
   col*=mix(.348,1.,ao);
   col+=catchlight*vec3(.818,.93,1.);
   // Droplets slide down in short streaks after the pressure wave has passed.
+#ifndef AUXILIARY
   if(wet>.01&&foam<.89){
     vec2 runoff=vec2((p.x+p.z)*16.,p.y*.98);
     float lane=hash21(vec2(floor(runoff.x),0.));
@@ -81112,6 +81136,7 @@ void main(){
   if(uDamage.w>.5&&uTool<.5&&vParam.y<20.&&foam<.893){
     col=workshop(col,p,uMode==0.?0.:finish,grain,ao,uKey);
   }
+#endif
   if(mud>0.){
     vec3 clay=mix(vec3(.095,.057,.039),vec3(.728,.492,.285),variation);
     clay=sediment(clay,variation);
@@ -81128,6 +81153,9 @@ void main(){
     float graphite=dot(col,vec3(.28,.61,.11));
     col=mix(col,vec3(.80,.92,1.04)*graphite+vec3(.002,.006,.009),satin*.81);
   }
+#ifdef AUXILIARY
+  col=mix(col,vec3(.864,.918,.988)*(.72+.28*ao),smoothstep(.0,.82,foam));
+#else
   if(foam>.002){
     // Local gravity draws irregular downstream tongues out of a wet blanket of suds.
     // The projected UV only follows the dominant face for micro-detail. All broad
@@ -81206,8 +81234,10 @@ void main(){
     col*=1.-.32*sat(alpha*2.7)*(1.-scallop);
     col=mix(col,froth,alpha);
   }
+#endif
   if(press>.0)col+=press*vec3(.06,.099,.116);
   if(uTool>.5)col*=vec3(1.13,1.112,1.086);
+#ifndef AUXILIARY
   if(uInspect>0.&&vParam.y<20.&&uTool<.5){
     float stripe=smoothstep(.47,.57,fract((gl_FragCoord.x-gl_FragCoord.y)*.083));
     float close=1.-smoothstep(.275,.894,distance(vP,uFocus)/uPad);
@@ -81225,6 +81255,7 @@ void main(){
     float shine=.25*(1.-smoothstep(.0,.133,stripe))+.42*(1.-smoothstep(.0,.024,stripe));
     col+=vec3(.65,.97,1.)*shine*(.375+.47*fres+.32*ao);
   }
+#endif
   if(vParam.y>28.)col=mix(col,mix(vec3(.874,.813,.729),vec3(.291,.435,.684),uCold),smoothstep(6.,21.,length(vP-cameraPosition))*.24);
   // Gently compress the brightest reflections.
   col=max(vec3(.0),col);
@@ -81232,6 +81263,8 @@ void main(){
   gl_FragColor=vec4(col,1.);
 }
 `;
+const PROP_FS='#define AUXILIARY\n#define PROP\n'+SURFACE_FS;
+const REFLECTION_FS='#define AUXILIARY\n'+SURFACE_FS;
 const WORLD_VS=`
 varying vec2 vUV;
 varying vec3 vDir;
@@ -81508,7 +81541,13 @@ function hull(geometry,indices){
 class Stage {
   constructor(canvas,optics=null){
     this.canvas=canvas;this.optics=optics;
-    this.renderer=new T.WebGLRenderer({canvas,alpha:false,antialias:false,powerPreference:'default',stencil:false});
+    // Some mobile WebViews return a stale GL error with a brand-new
+    // context. Record it before Three uploads the first texture or shader.
+    this.mobile=!!optics;
+    const context=this.mobile?canvas.getContext('webgl2',{alpha:false,antialias:false,depth:true,stencil:false}):null;
+    this.contextStartError=context?.getError()||0;
+    if(this.contextStartError)console.warn('WebGL creation status',this.contextStartError);
+    this.renderer=new T.WebGLRenderer({canvas,context,alpha:false,antialias:!this.mobile,powerPreference:this.mobile?'default':'high-performance',stencil:false});
     const r=this.renderer;
     r.autoClear=false;r.info.autoReset=false;
     r.setClearColor(0,0);
@@ -81535,6 +81574,8 @@ class Stage {
     this.finishLayer=new FinishLayer(this);
     if(optics?.interior)this.cabin=new optics.interior(this);
     this.carMat=materials(this.U,SURFACE_VS,SURFACE_FS,{side:T.DoubleSide});
+    this.propMat=this.mobile?materials(this.U,SURFACE_VS,PROP_FS,{side:T.DoubleSide}):this.carMat;
+    this.reflectionMat=this.mobile?materials(this.U,SURFACE_VS,REFLECTION_FS,{side:T.DoubleSide}):null;
     this.planeMat=materials(this.U,WORLD_VS,WORLD_FS,{depthWrite:false});
     const bg=new T.Mesh(new T.PlaneGeometry(2,2),this.planeMat);
     bg.frustumCulled=false;this.world.add(bg);
@@ -81603,7 +81644,7 @@ class Stage {
     }
     if(this.vehicle)this.stage.remove(this.vehicle,this.yard);
     this.vehicle=new T.Mesh(payload.geo,this.carMat);
-    this.yard=new T.Mesh(payload.props,this.carMat);
+    this.yard=new T.Mesh(payload.props,this.propMat);
     this.yard.scale.setScalar(l.pad||1);
     this.stage.add(this.vehicle,this.yard);
     const g=createState(n,payload.skin,pace);
@@ -81800,12 +81841,18 @@ class Stage {
     const cam=this.cam;
     const key=[this.yaw,this.pitch,this.zoom,cam.position.x,cam.position.y,cam.position.z,
       cam.projectionMatrix.elements[8],cam.projectionMatrix.elements[9],U.uMode.value,U.uWipe.value].join(':');
-    if(changed||flash||this.mirrorKey!==key||U.uRotor.value&&U.uMode.value>=0||t<this.runoffEnd)this.dirtyMirror=true;
-    // The tight workbench does not show the apron. The small wet reflection
-    // can be refreshed more slowly than the water hitting the vehicle.
-    U.uMirrorOn.value=+(this.ultra||!this.saver&&(U.uMode.value!==0||!workPhase(g)));
-    if(U.uMirrorOn.value&&(this.reflectAt<0||forceMirror||(this.dirtyMirror&&t>=this.reflectAt))){
-      this.reflectAt=t+(this.ultra?64:CFG.mobile.mirrorMs);this.dirtyMirror=false;this.mirrorKey=key;
+    // A changed lens, turn, wipe or pass must be reflected in the same frame.
+    // Reuse a still reflection only while the projection stays identical.
+    const moving=this.mirrorKey!==key;
+    const animate=changed||flash||U.uRotor.value&&U.uMode.value>=0||t<this.runoffEnd;
+    if(animate)this.dirtyMirror=true;
+    const visible=!this.mobile||U.uMode.value!==0||!workPhase(g);
+    if(!visible){this.reflectAt=-1;this.mirrorKey='';}
+    U.uMirrorOn.value=+visible;
+    if(visible&&(this.reflectAt<0||forceMirror||moving||(this.dirtyMirror&&t>=this.reflectAt))){
+      this.reflectAt=t+(this.mobile?CFG.mobile.mirrorMs:this.saver?97:this.dpr<1.17?74:48);
+      this.dirtyMirror=false;this.mirrorKey=key;
+      this.mirrorFrames=(this.mirrorFrames||0)+1;
       const mc=this.mirrorCam;
       mc.copy(cam);
       // Reflection flips the vertical lens shift as well as the eye. Without
@@ -81821,9 +81868,11 @@ class Stage {
       const inspect=U.uInspect.value,shine=U.uPolish.value,width=U.uWindow.value.x;
       U.uInspect.value=0;U.uPolish.value=0;U.uWindow.value.x=this.mirror.width;
       this.vehicle.geometry=this.cached.reflection;U.uGrain.value=0;
+      this.stage.overrideMaterial=this.reflectionMat;
       try{
         r.clear();r.render(this.stage,mc);
       }finally{
+        this.stage.overrideMaterial=null;
         this.vehicle.geometry=this.cached.geo;r.setRenderTarget(null);
         U.uInspect.value=inspect;U.uPolish.value=shine;U.uWindow.value.x=width;U.uGrain.value=this.saver?0:1;
       }
@@ -82773,8 +82822,8 @@ class Debris {
   constructor(stage,scene){
     this.s=stage;
     this.flow=new Runoff(stage,scene);
-    const max=this.max=192;
-    const stone=new T.IcosahedronGeometry(1,1);
+    const max=this.max=stage.mobile?128:192;
+    const stone=new T.IcosahedronGeometry(1,stage.mobile?0:1);
     const geo=this.geo=new T.InstancedBufferGeometry();
     const pos=stone.getAttribute('position');
     for(let i=0;i<pos.count;i++){
@@ -82866,6 +82915,7 @@ class Debris {
       for(const name of ['launch','birth','shape'])this.geo.attributes[name].needsUpdate=true;
       this.changed=false;
     }
+    this.geo.instanceCount=Math.min(this.next,this.max);
     this.obj.visible=t<this.dead;
     s.U.uBlast.value*=Math.exp(-dt/163);
     let k=0;
@@ -83129,7 +83179,7 @@ class Suds {
   constructor(stage,scene){
     this.s=stage;
     this.beads=new DrainingBeads(stage,scene);
-    const N=this.N=21504;
+    const N=this.N=stage.mobile?12288:21504;
     const g=this.geo=cards({anchor:N,profile:N,slope:N});
     const m=materials(stage.U,SUDS_VS,SUDS_FS,{transparent:true,depthWrite:false,side:T.DoubleSide,forceSinglePass:true});
     this.object=cardBatch(g,m,scene,1);this.object.visible=false;
@@ -83836,7 +83886,7 @@ class Lance {
     this.scene=new T.Scene();
     this.power=0;this.aim=new T.Vector2(0,0);this.target=new T.Vector2(0,0);this.tip=V3();
     this.u={...stage.U,uTool:{value:1},uInspect:{value:0},uPolish:{value:0}};
-    this.body=new T.Mesh(geo,materials(this.u,SURFACE_VS,SURFACE_FS,{side:T.DoubleSide}));
+    this.body=new T.Mesh(geo,materials(this.u,SURFACE_VS,stage.mobile?PROP_FS:SURFACE_FS,{side:T.DoubleSide}));
     this.scene.add(this.body);
     this.head=0;this.downAt=-200;this.upAt=-200;this.active=false;this.startPower=0;
     this.swapAt=-500;this.lower=0;
@@ -86445,8 +86495,7 @@ class Game {
     if(this.active||this.bot||input?.handoff||this.travel.arrival||this.travel.lift||this.scanEnd||input?.keys.size||input?.viewHeld||input?.joy||input?.turn||this.shop.moving(t))this.idleAt=t+CFG.idleMs;
     const idle=this.screen==='game'&&t>=this.idleAt&&this.save.quality==='auto';
     if(idle!==this.idling){this.idling=idle;this.frames=0;this.sampleAt=now;}
-    const still=DEAL_SCREENS.includes(this.screen)&&!input?.viewHeld&&!this.dealer.payout?.active;
-    if(!watchdog&&now-this.wallAt<(this.save.quality==='battery'||idle||still?30.5:12.3))return;
+    if(!watchdog&&now-this.wallAt<(this.save.quality==='battery'||idle?30.5:12.3))return;
     this.wallAt=now;
     try{this.render(t);this.profile(now);}catch(e){this.fail(e);}
   }
