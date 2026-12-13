@@ -85100,7 +85100,7 @@ const ORBIT=Object.freeze({
   baseZoom:1.48,      // Start close enough to work on individual panels.
   maxZoom:2.15,       // Full view at 1. Only photo and result accept a pinch.
   keySpeed:1.81,      // Keyboard orbit speed in radians per second.
-  aimGain:1.52,      // Thumb travel to view displacement, middle sensitivity.
+  aimGain:1.52,      // Thumb travel to tool displacement, middle sensitivity.
   benchLift:54,                   // Raise brushing contacts. Precise pickups keep the touch point.
   optics:Object.freeze({
     jet:RotaryJet,     // The turntable uses a rotating water column in the same mesh pass.
@@ -85153,7 +85153,8 @@ class Travel{
     a.s.gait={phase:0,amount:0};
     a.s.U.uStep.value.set(0,0,-100);
     a.s.poseValid=false;
-    this.base=this.sight=this.home=this.recenter=null;
+    this.base=this.home=this.recenter=this.lastLook=null;
+    this.limits={left:-1,right:1,bottom:-.82,top:.84};
     this.look={x:0,y:this.focusY};
     a.pointer={x:0,y:0};
     a.s.effects.tool.target.set(0,0);
@@ -85207,8 +85208,8 @@ class Travel{
     const pos=s.cam.position;
     v.x=pos.x;v.z=pos.z;v.pitch=s.pitch;
   }
-  // A swipe turns the player's eyes, never the car. The original, off-axis
-  // camera stays available for continuous brush samples between two frames.
+  // The press location is only an anchor. The reticle moves in screen space.
+  // Never rotate or pan the camera to follow a brush or a jet.
   get fps(){return !!this.a.g&&!workPhase(this.a.g);}
   get gain(){return ORBIT.aimGain*(this.a.save.sensitivity||1);}
   focus(){
@@ -85218,55 +85219,27 @@ class Travel{
   aimAt(x,y){
     const b=this.limits;
     this.look={x:clamp(x,b.left,b.right),y:clamp(y,b.bottom,b.top)};
-    this.direct();
     return this.look;
   }
-  direct(){
-    const s=this.a.s,cam=s.cam,ref=this.sight;
-    const {x,y}=this.look;
-    if(x===this.lastX&&y===this.lastY)return;
-    this.lastX=x;this.lastY=y;
-    // Unprojecting on the fixed lens keeps the ray exactly under the reticle,
-    // including the designer's lens shift and a manually magnified view.
-    s.center.set(x,y,.5).unproject(ref).sub(cam.position).normalize()
-      .multiplyScalar(s.distance).add(cam.position);
-    cam.up.set(0,1,0);cam.lookAt(s.center);cam.updateMatrixWorld(true);
-    s.right.setFromMatrixColumn(cam.matrixWorld,0);
-    s.up.setFromMatrixColumn(cam.matrixWorld,1);
-    s.out.setFromMatrixColumn(cam.matrixWorld,2);
-    s.U.uCam.value.setFromMatrix4(cam.matrixWorld);
-    s.dirtyMirror=true;
-  }
   lens(){
-    const s=this.a.s,cam=s.cam;
-    if(this.base===s.out){this.direct();return;}
-    this.base=s.out;
-    const ref=this.sight??=new T.PerspectiveCamera();
-    const old=this.home;
-    const factor=cam.zoom/ref.zoom;
-    ref.copy(cam,false);
-    const m=cam.projectionMatrix.elements;
-    const home=this.home={x:0,y:-m[9]};
-    if(!old)this.look={...home};
-    else if(!this.glide&&this.zoom!==this.view.zoom){
-      this.look={x:this.look.x*factor,y:home.y+(this.look.y-old.y)*factor};
+    const a=this.a,s=a.s,cam=s.cam;
+    const fresh=this.base!==s.out;
+    if(fresh){
+      const old=this.home;
+      const home=this.home={x:0,y:-cam.projectionMatrix.elements[9]};
+      if(!old)this.look={...home};
+      else if(!this.glide&&this.zoom!==this.view.zoom){
+        const k=cam.zoom/this.optical;
+        this.aimAt(this.look.x*k,home.y+(this.look.y-old.y)*k);
+      }
+      this.optical=cam.zoom;this.zoom=this.view.zoom;this.base=s.out;
     }
-    this.zoom=this.view.zoom;
-    // Keep an edge of the subject reachable even when zoomed in. The margin
-    // permits a full pass over the silhouette but no endless turns into sky.
-    const u=V3(),b={left:0,right:0,bottom:home.y,top:home.y};
-    for(const p of s.hull){
-      u.copy(p).project(ref);
-      b.left=Math.min(b.left,u.x);b.right=Math.max(b.right,u.x);
-      b.bottom=Math.min(b.bottom,u.y);b.top=Math.max(b.top,u.y);
+    if(!a.active&&(fresh||this.glide||this.recenter||this.lastLook!==this.look)){
+      this.lastLook=this.look;
+      a.pointer=this.look;
+      s.effects.tool.target.set(this.look.x,this.look.y);
+      a.ui.aim(this.look.x,this.look.y,false);
     }
-    const pad=.123,dy=pad*cam.aspect;
-    this.limits={left:b.left-pad,right:b.right+pad,bottom:b.bottom-dy,top:b.top+dy};
-    m[8]=m[9]=0;
-    cam.projectionMatrixInverse.copy(cam.projectionMatrix).invert();
-    s.U.uCone.value.z=0;s.U.uDrift.value=0;
-    this.lastX=NaN;
-    this.aimAt(this.look.x,this.look.y);
   }
   manual(){
     this.recenter=null;
@@ -85320,7 +85293,7 @@ class Travel{
     const a=this.a,g=a.g,r=g?.guide;
     return {edition:'portrait',orbit:!this.locked,guided:this.locked,turning:!!this.glide,
       zone:r&&!workPhase(g)?r.index+1:null,zones:r?.zones.length,
-      portion:r&&!workPhase(g)?zoneProgress(g):null,eye:this.view?.height,aim:this.fps?{x:0,y:0}:{...a.pointer},look:this.fps?{...this.look}:null,gain:this.gain,dragging:!!this.a.input?.viewHeld,
+      portion:r&&!workPhase(g)?zoneProgress(g):null,eye:this.view?.height,aim:this.fps?{...this.look}:{...a.pointer},look:this.fps?{...this.look}:null,gain:this.gain,dragging:!!this.a.input?.viewHeld,
       hand:this.fps?'fps':'touch',controls:this.fps?'fps':'touch'};
   }
 }
@@ -86088,10 +86061,10 @@ class Game {
     this.applyView();
   }
   clearAim(keepPin=false){
-    this.settleAt=0;this.pointer={x:0,y:this.travel.fps?0:this.travel.focusY||0};
+    this.settleAt=0;this.pointer=this.travel.fps?this.travel.look:{x:0,y:this.travel.focusY||0};
     if(!keepPin){this.pin=null;if(this.ui.pin)this.ui.pin.hidden=true;}
     this.guideAt=Infinity;$('#guide').hidden=true;
-    this.s.effects.tool.target.set(0,this.pointer.y);this.ui.aim(0,this.pointer.y,false);
+    this.s.effects.tool.target.set(this.pointer.x,this.pointer.y);this.ui.aim(this.pointer.x,this.pointer.y,false);
   }
 
   select(i){
@@ -86122,13 +86095,7 @@ class Game {
   }
   aim(x,y){
     this.idleAt=this.t+CFG.idleMs;
-    if(this.travel.fps){
-      this.pointer=this.travel.aimAt(x,y);
-      this.s.effects.tool.target.set(0,0);
-      this.ui.aim(0,0,this.active);
-      return;
-    }
-    this.pointer={x:clamp(x,-1,1),y:clamp(y,-1,1)};
+    this.pointer=this.travel.fps?this.travel.aimAt(x,y):{x:clamp(x,-1,1),y:clamp(y,-1,1)};
     this.s.effects.tool.target.set(this.pointer.x,this.pointer.y);
     this.ui.aim(this.pointer.x,this.pointer.y,this.active);
   }
@@ -86170,7 +86137,7 @@ class Game {
     for(let i=1;i<=n&&!g.won&&phase===g.phase&&zone===g.guide?.index;i++){
       const x=n===1?p.x:mixAt(this.prevInput.x,p.x,i/n);
       const y=n===1?p.y:mixAt(this.prevInput.y,p.y,i/n);
-      h=this.picker.cast(this.travel.sight||s.cam,x,y);
+      h=this.picker.cast(s.cam,x,y);
       const at=t-(n-i)*dt/n;
       let edge=0;
       if(rubbing&&screenDistance>0){
@@ -86879,8 +86846,8 @@ class PortraitMenus extends Interface{
   help(){
     const items=[
       ['garage','Авторынок','Отмой и продай свой фургон. Выбирай следующую машину из двух лотов. Сразу оплати и машину, и расходники.'],
-      ['water','Мойка','Зажми экран в любом месте. Струя сразу бьёт в центр. Веди пальцем, чтобы целиться. После поворота камеры отпусти и нажми снова.'],
-      ['scrub','Губка','Так же води губкой по пене. На смыве попробуй узкую турбострую. Слева можно изменить приближение.'],
+      ['water','Мойка','Зажми экран в любом месте. Струя сразу бьёт в прицел. Веди пальцем, чтобы целиться. После поворота камеры отпусти и нажми снова.'],
+      ['scrub','Губка','Таким же жестом веди губку по пене. На смыве попробуй узкую турбострую. Слева можно изменить приближение.'],
       ['fix','Кузов','Веди инструмент чуть выше пальца по повреждениям. Присоску тяни вниз, а наклейку переставь снизу на контур.'],
       ['hand','Салон','Коснись крупного мусора захватом. Крошки собери пылесосом. По пятнам веди медленно.'],
       ['service','Сервис','Тяни за отмеченную деталь по стрелке. Наклони канистру и держи, пока не заполнишь шкалу. Курок насоса отпускай в зелёной зоне.'],
@@ -86998,8 +86965,8 @@ class PortraitHUD extends PortraitMenus{
     this.rail.querySelector('output').textContent=text;
   }
   aim(x,y,on){
-    if(this.a.travel.fps)super.aim(0,0,on);
-    else super.aim(x,y,on);
+    const p=this.a.travel.fps&&this.a.travel.look;
+    super.aim(p?p.x:x,p?p.y:y,on);
   }
   resetGuide(){
     this.notice.hidden=true;this.noticeUntil=0;
