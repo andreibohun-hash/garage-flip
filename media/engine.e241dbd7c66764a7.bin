@@ -88325,7 +88325,7 @@ function showFailure(error){
   el.querySelector('p').textContent=/webgl|context/i.test(String(error))?
     'Для игры нужен WebGL 2. Открой ссылку в Safari или Chrome с аппаратным ускорением.':
     'Не загрузилась сцена. Проверь соединение и попробуй снова.';
-  $('#retry').onclick=()=>location.reload();
+  $('#retry').onclick=retryGarage;
 }
 async function boot(){
   const game=new Game();
