@@ -81851,10 +81851,10 @@ class Stage {
   }
   // Fit the projected hull in an exact, bounded frame. This is also the playable
   // camera in the portrait edition. Occlusion, projection and picking use one lens.
-  pose(yaw,pitch,zoom=1,panX=0,panY=0,eye=null,station=null,focus=null){
+  pose(yaw,pitch,zoom=1,panX=0,panY=0,eye=null,station=null,focus=null,frameHeight=1){
     if(this.walking){this.poseValid=false;this.walking=false;}
-    if(this.poseValid&&this.station===station&&yaw===this.yaw&&eye===this.fixedEye&&(eye!=null||pitch===this.pitch)&&zoom===this.zoom&&panX===this.panX&&panY===this.panY&&this.focus===focus)return;
-    this.focus=focus;
+    if(this.poseValid&&this.station===station&&yaw===this.yaw&&eye===this.fixedEye&&(eye!=null||pitch===this.pitch)&&zoom===this.zoom&&panX===this.panX&&panY===this.panY&&this.focus===focus&&this.frameHeight===frameHeight)return;
+    this.focus=focus;this.frameHeight=frameHeight;
     this.poseValid=true;this.panX=panX;this.panY=panY;
     this.station=station;this.yaw=yaw;this.fixedEye=eye;this.zoom=zoom;
     const cam=this.cam,tan=this.tan;
@@ -81867,7 +81867,7 @@ class Stage {
     // Zooming out must never hide an otherwise accessible contact behind a wheel.
     const approach=eye==null?1:Math.pow(station??zoom,.68);
     const horizontal=tan*cam.aspect*(this.optics?.width??.712)*approach;
-    const vertical=tan*(this.optics?.height??.62)*approach;
+    const vertical=tan*Math.min(frameHeight,this.optics?.height??.62)*approach;
     // At standing height only the gaze tilts to fit the body. Estimate that
     // angle from the previous pose, then solve the projected hull at this yaw.
     // The points also bound long tails and low wheels in perspective.
@@ -87203,12 +87203,16 @@ class PortraitMenus extends Interface{
   }
   pauseMenu(count){
     const a=this.a,g=a.g,l=g.spec,all=a.save.unlockAll,b=a.business,key=this.returnTo;
-    const service=key==='service',work=key==='game',dirty=work||['home','market'].includes(key);
+    const service=key==='service',work=key==='game',yard=key==='yard';
+    const dirty=['home','market'].includes(b.status)||b.status==='work'&&!workPhase(g)||
+      b.status==='receipt'&&b.history[0].base<CFG.market.cleaning;
     const pct=service&&a.bay.extra?Math.floor(100*serviceProgress(a.bay.car,a.bay.work)):work?Math.floor(100*CFG.market.cleaning*g.clean):service?
-      Math.floor(100*(CFG.market.cleaning+(1-CFG.market.cleaning)*serviceProgress(l,b.car.service))):dirty?0:100;
+      Math.floor(100*(CFG.market.cleaning+(1-CFG.market.cleaning)*serviceProgress(l,b.car.service))):Math.floor(100*(b.car?.base||0));
     const task=service?a.bay.task.label:work?(workPhase(g)?currentStep(g).name:STAGE_ACTION[g.phase]):
-      ({home:'Свой фургон',market:'Авторынок',final:'Коллекция собрана',receipt:'Продано',tuning:'Тюнинг',haggle:'Торг'})[key]||'К продаже готово';
-    const art=work?(workPhase(g)?toolPic(a.head):icon(STAGE_ART[g.phase])):icon(service?'service':dirty?'garage':'check');
+      ({home:'Свой фургон',market:'Авторынок',inspection:'Осмотр машины',tools:'Инструменты',yard:'В работе',
+        final:'Коллекция собрана',receipt:'Продано',tuning:'Тюнинг',buyers:'Покупатели',deal:'Сделка',haggle:'Торг'})[key]||'К продаже готово';
+    const art=work?(workPhase(g)?toolPic(a.head):icon(STAGE_ART[g.phase])):
+      icon(service||key==='tools'?'service':dirty||yard?'garage':'check');
     const item=(cmd,symbol,label,disabled=false)=>
       `<button class="ghost" data-cmd="${cmd}"${disabled?' disabled':''}>${icon(symbol)}${label}</button>`;
     const quick=`<button id="sound" class="circle" data-cmd="sound"></button>
@@ -87219,11 +87223,11 @@ class PortraitMenus extends Interface{
         <div class="heroCopy"><small>${a.demo?'Пробная игра':'Карьера'} · ${money(b.cash)}</small>
           <b>${l.name} ’${String(l.year).slice(-2)}</b><div class="heroTask">${art}${task}</div>
         </div>
-        ${work||service?`<div class="heroMeter"><i><b style="width:${pct}%"></b></i>${pct}%</div>`:''}
+        ${work||service||yard?`<div class="heroMeter"><i><b style="width:${pct}%"></b></i>${pct}%</div>`:''}
       </div>
-      ${work||service?`<button class="openGarage boxMenu" data-cmd="park">${icon('service')}В мастерскую<span>Ремонт и продажа</span>${icon('arrow')}</button>`:''}
+      ${work||service?`<button class="openGarage boxMenu" data-cmd="park">${icon('service')}В гараж<span>Ремонт и продажа</span>${icon('arrow')}</button>`:''}
       ${a.demo?`<button class="openGarage goCareer" data-cmd="career">${icon('back')}Вернуться в карьеру</button>`:''}
-      <button class="openGarage" data-cmd="garage">${icon('garage')}Гараж
+      <button class="openGarage" data-cmd="garage">${icon('garage')}Коллекция
         <span>Собрано ${count} из ${LEVELS.length}</span>${icon('arrow')}</button>
       <div class="shortcuts">
         ${item('settings','gear','Настройки')}${item('help','question','Как играть')}
@@ -87232,8 +87236,7 @@ class PortraitMenus extends Interface{
       </div>
       <div class="progressActions">
         <button class="dashed" data-cmd="unlock" aria-pressed="${all}">
-          ${icon(all?'check':'unlock')}${all?'Скрыть несобранные':'Открыть все для пробы'}</button>
-        <button class="link" data-cmd="clear">${icon('trash')}Сбросить карьеру</button>
+          ${icon(all?'check':'unlock')}${all?'Скрыть несобранные машины':'Открыть все машины для пробы'}</button>
       </div>`,{view:'pauseSheet',back:null,score:quick});
     this.soundIcon();this.screenIcon();
   }
@@ -87261,7 +87264,7 @@ class PortraitMenus extends Interface{
         <i>${l.year}</i>${record?icon('check'):open?'':icon('lock')}
         <span><b>${l.name}</b><small>${copy}</small></span></button>`;
     }).join('');
-    this.sheet('menu','Гараж',`<div id="jobsGrid">${cards}</div>`,{view:'garage',score});
+    this.sheet('menu','Коллекция',`<div id="jobsGrid">${cards}</div>`,{view:'garage',score});
     const here=this.card.querySelector('.current'),list=this.card.querySelector('.sheetBody');
     if(here){
       here.setAttribute('aria-current','true');
@@ -87273,14 +87276,16 @@ class PortraitMenus extends Interface{
     if(!a.unlocked(n))return;
     const record=b.book[n-1];
     const parts=[['work','water','Мойка'],['repair','sander','Кузов'],['cabin','hand','Салон'],
-      ['service','service','Сервис'],['showroom','paint','Тюнинг и продажа'],
-      ...STATIONS.map(id=>[id,'service',REPAIRS[id].action])];
+      ['service','service','Сервис'],['showroom','paint','Тюнинг и продажа']];
+    const entry=(id,pic,label)=>`<button class="ghost" data-lvl="${n}" data-stage="${id}">${pic}<span>${label}</span></button>`;
     this.sheet('menu',l.name,`<div class="jobHero">
         <img src="${thumb(n,!record&&!a.save.unlockAll)}" alt="">
         <div class="heroCopy"><small>${l.year} · ${l.engine}</small><b>${l.type}</b>
         <div class="heroTask">${record?'Рекорд '+delta(record.gain):'Пробная игра'}</div></div></div>
-        <p class="note">Выбери этап для пробы. Деньги и прогресс в карьере сохранятся без изменений.</p>
-        <div class="shortcuts trialList">${parts.map(([key,pic,text])=>`<button class="ghost" data-lvl="${n}" data-stage="${key}">${icon(pic)}${text}</button>`).join('')}</div>`,
+        <p class="note">Пробная игра не меняет деньги и прогресс в карьере.</p>
+        <div class="shortcuts trialList">${parts.map(([id,pic,text])=>entry(id,icon(pic),text)).join('')}</div>
+        <h3>Ремонт · все инструменты доступны</h3>
+        <div class="shortcuts trialList">${STATIONS.map(id=>entry(id,partIcon(id),REPAIRS[id].action)).join('')}</div>`,
       {view:'trialSheet',back:'garage'});
   }
   confirm(which){
@@ -87296,8 +87301,8 @@ class PortraitMenus extends Interface{
   }
   help(){
     const items=[
-      ['garage','Авторынок','На карточке нажми на повреждение. Зелёная галочка означает, что инструмент есть. Красный крестик покажет, что купить. Прогноз учитывает мойку, сервис и доступные ремонты.'],
-      ['service','Гараж','Нажми «Гараж» во время мойки, чтобы выбрать ремонт или продать машину. Инструменты останутся в гараже. За каждую деталь платишь один раз.'],
+      ['garage','Авторынок','Выбери машину по фото. На карточке видна прибыль после мойки, сервиса и доступных ремонтов. Нажми на деталь с зелёной галочкой, чтобы осмотреть её до покупки.'],
+      ['service','Ремонт','Серый замок означает, что нужен инструмент. Открой «Инструменты» рядом с ремонтом. Значок $ означает, что на деталь не хватает денег. За неё платишь один раз.'],
       ['water','Мойка','Зажми экран в любом месте. Струя сразу бьёт в прицел. Веди пальцем, чтобы целиться. После поворота камеры отпусти и нажми снова.'],
       ['scrub','Губка','Таким же жестом веди губку по пене. На смыве попробуй узкую турбострую. Слева можно изменить приближение.'],
       ['fix','Кузов','Для обработки поверхности веди пальцем откуда удобно. Точечные работы начинай на метках. Присоску тяни вниз, а наклейку переставь снизу на контур.'],
@@ -87307,8 +87312,8 @@ class PortraitMenus extends Interface{
       ['spark','Продажа','У покупателей разные вкусы. Выбери лучшее предложение или рискни и поймай золотую зону на торге, чтобы получить надбавку.']
     ];
     const k=this.returnTo,g=this.a.g;
-    const idx=k==='service'?5:k==='game'?(inCabin(g)?4:workPhase(g)?3:1):
-      ['showroom','tuning'].includes(k)?6:['deal','buyers','haggle'].includes(k)?7:0;
+    const idx=k==='service'?6:k==='game'?(inCabin(g)?5:workPhase(g)?4:2):
+      ['home','yard','showroom','inspection','tools'].includes(k)?1:k==='tuning'?7:['deal','buyers','haggle'].includes(k)?8:0;
     items.unshift(...items.splice(idx,1));
     this.sheet('help','Как играть',`<div class="lesson">${items.map(([pic,title,text])=>
       `<div>${icon(pic)}<p><b>${title}</b>${text}</p></div>`).join('')}</div>
@@ -89269,12 +89274,12 @@ function partIcon(id){
   return `<svg class="partArt" viewBox="0 0 48 48" fill="none" stroke="#10232f" stroke-width="2"
    stroke-linejoin="round" stroke-linecap="round" aria-hidden="true">${PART_ART[id]}</svg>`;
 }
-function toolSeal(have,done=false){
-  return `<i class="seal ${done?'fixed':have?'have':'lack'}" aria-hidden="true"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor"
-    stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"><path d="${have?'M2.8 8L6.6 11.6L13.1 4.7':'M4 4L12 12M4 12L12 4'}"/></svg></i>`;
+function toolSeal(state){
+  const mark=state==='locked'?icon('lock'):state==='short'?'$':state==='resume'?icon('play'):icon('check');
+  return `<i class="seal ${state}" aria-hidden="true">${mark}</i>`;
 }
-function badge(id,have,done=false){
-  return `<span class="partIcon">${partIcon(id)}${toolSeal(have,done)}</span>`;
+function badge(id,state){
+  return `<span class="partIcon">${partIcon(id)}${toolSeal(state)}</span>`;
 }
 
 ;
@@ -89294,110 +89299,165 @@ class OrderDesk{
   }
   rackButton(){
     const b=this.a.business,total=RACK.reduce((n,r)=>n+r.items.length,0);
-    return `<button data-do="tools" class="rackLink">${icon('service')} Инструменты <b>${b.tools.reduce((sum,n)=>sum+n,0)}/${total}</b></button>`;
+    const count=b.tools.reduce((sum,n)=>sum+n,0);
+    return `<button data-do="tools" class="rackLink" aria-label="Инструменты. В гараже ${count} из ${total}">${icon('service')} Инструменты <b>${count}/${total}</b>${icon('arrow')}</button>`;
   }
   summary(c,mode,slot){
     const b=this.a.business,onMarket=mode==='lot';
-    return `<div class="faults ${mode}Row">`+c.faults.map(id=>{
+    return `<div class="faults ${mode}Row" role="group" aria-label="Ремонт · ${model(c.n).name}">`+c.faults.map(id=>{
       const r=REPAIRS[id],q=repairQuote(b,c,id),tool=needTool(id);
-      const note=q.done?'Готово':q.have?'Есть инструмент':'Нужен инструмент';
-      const label=onMarket?r.short:q.done?'Готово':q.paid?'В работе':delta(q.gain);
-      return `<button class="fault ${q.done?'fixed':''} ${q.have?'':'locked'}" data-do="inspect-${slot}-${id}"
-        aria-label="${model(c.n).name}. ${r.title}. ${note}. ${tool.name}" ${mode==='focus'?'aria-pressed="'+(id===this.id)+'"':''}>
-        ${badge(id,q.have,q.done)}<span>${onMarket?'':'<b>'+r.short+'</b>'}<em>${label}</em></span></button>`;
+      const state=q.done?'fixed':!q.have?'locked':q.short?'short':q.paid?'resume':'have';
+      const note=q.done?'Уже отремонтировано':!q.have?'Нужен инструмент «'+tool.name+'» в разделе «'+RACK[tool.line].title+'»':
+        q.short?'На деталь не хватает '+money(q.short):q.paid?'Продолжить оплаченный ремонт':
+        'Осмотреть. Детали '+money(q.price)+'. К прибыли '+delta(q.gain);
+      const label=q.done?'Готово':!q.have?RACK[tool.line].title:q.short?'Ещё '+money(q.short):q.paid?'Продолжить':delta(q.gain);
+      const unlocked=q.ready&&this.a.screen==='tools'&&this.bought?.has(id);
+      return `<button class="fault ${state}${unlocked?' unlocked':''}" data-do="inspect-${slot}-${id}" ${q.ready?'':'disabled'}
+        aria-label="${model(c.n).name}. ${r.title}. ${note}" ${mode==='focus'?'aria-pressed="'+(id===this.id)+'"':''}>
+        ${badge(id,state)}<span><b>${r.short}</b>${onMarket?'':'<em>'+label+'</em>'}</span></button>`;
     }).join('')+'</div>';
   }
+  repairCaption(c){
+    const rows=c.faults.map(id=>repairQuote(this.a.business,c,id));
+    const ready=rows.filter(q=>q.ready).length;
+    if(rows.every(q=>q.done))return 'Всё исправно';
+    if(rows.some(q=>q.paid&&q.ready))return 'Можно продолжить';
+    if(ready)return 'Доступно '+ready+' из '+rows.length;
+    return rows.some(q=>q.have&&q.short)?'Нужны деньги на детали':'Нужны инструменты';
+  }
+  rail(c){
+    const recent=this.doneAt!=null&&this.a.t-this.doneAt<3200;
+    const caption=recent?delta(this.added)+' к прибыли':this.repairCaption(c);
+    return `<div class="repairRail">
+      <div class="repairHead ${recent?'recent':''}">
+        <div role="status"><strong>${recent?'Готово!':'Ремонт'}</strong><span>${caption}</span></div>
+        ${this.rackButton()}
+      </div>
+      ${this.summary(c,'garage',0)}
+    </div>`;
+  }
   market(l,b,title){
-    const offer=b.lots[this.d.selected],forecast=projection(b,offer);
+    const offer=b.lots[this.d.selected];
+    const short=b.lots.some(lot=>lot.faults.some(id=>{
+      const q=repairQuote(b,lot,id);return q.have&&q.short;
+    }));
     const choices=b.lots.map((lot,i)=>{
-      const m=model(lot.n),hit=i===this.d.selected;
+      const m=model(lot.n),hit=i===this.d.selected,profit=projection(b,lot).profit;
       return `<article class="lotCard ${hit?'chosen':''}">
         <button class="lotSelect" data-do="lot${i}" aria-pressed="${hit}">
           <img alt="" src="${thumb(lot.n,true)}">
           <span class="lotCaption">${m.name} ’${String(m.year).slice(-2)}</span>
-          ${lot.owned?'<i>Есть</i>':''}<b>${money(lot.price)}</b>
+          ${lot.owned?'<i>В коллекции</i>':''}<b>${money(lot.price)}</b>
+          <span class="lotProfit">Прибыль до <strong>${delta(profit)}</strong></span>
           ${hit?'<i class="selectedLot">'+icon('check')+'</i>':''}</button>
         ${this.summary(lot,'lot',i)}</article>`;
     }).join('');
     return title((l.rare?'Редкая · ':'')+l.type+' · '+l.engine,l.name+' ’'+String(l.year).slice(-2),
-      counter('≈ '+delta(forecast.profit),'Прогноз прибыли','value'))+
-      `<div class="legend"><span>${toolSeal(true)} Есть инструмент</span><span>${toolSeal(false)} Нужно купить</span></div>
+      counter(money(b.cash-offer.total),'Останется','balance'))+
+      `<div class="repairHead legend"><div>${short?toolSeal('short')+' Не хватает на деталь':toolSeal('have')+' Можно починить'}</div>${this.rackButton()}</div>
       <div class="duo listings">${choices}</div>
-      <div class="math"><span>Машина <b>${money(offer.price)}</b></span><i>+</i><span>Расходники <b>${money(offer.parts)}</b></span></div>`+
+      <div class="math"><span>Машина <b>${money(offer.price)}</b></span><i>+</i><span>Расходники <b>${money(offer.parts)}</b></span>
+        <span class="remainder">Останется <b>${money(b.cash-offer.total)}</b></span></div>`+
       action('buy','Купить за '+money(offer.total));
   }
   showroom(title,gallery,specLine,ready){
     const a=this.a,b=a.business,c=b.car,l=model(c.n);
     const best=Math.max(...bids(c).map(q=>q.price));
-    const fixed=c.faults.filter(id=>repaired(c,id)).length;
+    const inService=b.status==='service',canSell=canOffer(b);
     const actions=ready?action('tuning','Тюнинг','paint','secondary')+
-      action('buyers','Продать'):action('resumeBase',b.status==='service'?'В сервис':'К мойке',b.status==='service'?'service':'water')+
-      action('buyers','Продать','arrow','secondary',!canOffer(b));
-    const history=ready?gallery:`<div class="parked"><span>${b.status==='service'?'Сервис':'Мойка и уход'}</span><b>${Math.floor(c.base*100)}%</b></div>`;
-    const recent=this.doneAt!=null&&a.t-this.doneAt<3200;
-    const caption=recent?'Готово · '+delta(this.added)+' к прибыли':fixed===3?'Все повреждения устранены':'Выбери ремонт';
-    return history+title(specLine,l.name,counter(delta(best-spent(c)),'Прибыль','value'))+
+      action('buyers','Продать'):action('resumeBase',inService?'В сервис':'К мойке',inService?'service':'water')+
+      action('buyers','Продать',canSell?'arrow':'lock','secondary',!canSell);
+    const history=ready?gallery:`<div class="parked"><span>Готовность</span><b>${Math.floor(c.base*100)}%</b></div>`;
+    const target=Math.round(100*CFG.market.earlySale)+'%';
+    return history+title(specLine,l.name,profitCounter(best-spent(c)))+
       `<div class="math"><span>Вложено <b>${money(spent(c))}</b></span><span>Предлагают <b>${money(best)}</b></span></div>
-      <div class="repairRail"><div class="repairHead ${recent?'recent':''}"><span>${caption}</span><b>${fixed} из 3</b></div>
-        ${this.summary(c,'garage',0)}
-      </div>
-      ${canOffer(b)?'':'<p class="sellTip">Для продажи почини одну деталь или восстанови '+Math.round(100*CFG.market.earlySale)+'% машины</p>'}
+      ${this.rail(c)}
+      ${canSell?'':'<p class="sellTip">Для продажи нужен 1 ремонт или '+target+' готовности</p>'}
       <div class="sideBy">${actions}</div>`;
   }
-  inspection(title,back){
+  inspection(back){
     const b=this.a.business,c=this.source,m=model(c.n);
-    if(!c.faults.includes(this.id))this.id=c.faults[0];
-    const id=this.id,def=REPAIRS[id],q=repairQuote(b,c,id),tool=needTool(id),own=!!b.car;
-    const balance=b.cash-(b.status==='home'?m.partsCost:own?0:c.total);
-    const missing=q.have&&!q.done&&q.price>balance;
-    const label=q.done?'Ремонт завершён':q.have?'Инструмент есть':'Нужен инструмент';
-    const value=counter(delta(q.gain),q.done?'Заработано':'К прибыли');
-    const destination=own?this.resume:'market';
-    let primary;
-    if(q.done)primary=action(destination,'К машине','check');
-    else if(!q.have)primary=action('getTool','К инструментам','service');
-    else if(b.status==='home')primary=action('buy','Начать за '+money(m.partsCost));
-    else if(!own)primary=action('buy','Купить авто за '+money(c.total));
-    else primary=action('startRepair',q.paid?'Продолжить ремонт':q.ready?'Починить за '+money(q.price):'Не хватает '+money(q.price-b.cash),'service','call',!q.ready);
-    return `<div class="inspectTitle"><small>${m.name} · ${m.year}</small><h1>${q.done?def.action+' ✓':def.title}</h1></div>
+    const id=this.id,def=REPAIRS[id],q=repairQuote(b,c,id),tool=needTool(id);
+    const destination=b.car?this.resume:'market';
+    const home=b.status==='home',upfront=home?m.partsCost:c.total;
+    const primary=upfront!=null?
+      action('buyRepair',(home?'Начать ремонт за ':'Купить и чинить за ')+money(upfront+q.price),'service'):
+      action('startRepair',q.paid?'Продолжить ремонт':'Починить за '+money(q.price),'service');
+    const bill=upfront!=null?
+      `<span>${home?'Расходники':'Авто и расходники'} <b>${money(upfront)}</b></span><i>+</i><span>Детали <b>${money(q.price)}</b></span>`:
+      `<span>${q.paid?'Оплачено':'Детали'} <b>${money(def.part)}</b></span><span>К цене авто <b>${delta(def.value)}</b></span>`;
+    return `<div class="inspectTitle"><small>${m.name} · ${m.year}</small><h1>${def.title}</h1></div>
       ${this.summary(c,'focus',this.d.selected)}
-      <div class="toolTicket ${q.have?'positive':''}">
-      ${toolSeal(q.have,q.done)}<div><small>${label}</small><b>${tool.name}</b></div>${value}</div>
-      <div class="math"><span>${q.paid?'Оплачено':'Детали'} <b>${money(def.part)}</b></span>${missing?
-        '<span class="shortage">Не хватает '+money(q.price-balance)+'</span>':
-        '<span>К цене авто <b>'+delta(def.value)+'</b></span>'}</div>
+      <div class="toolTicket">
+        <button data-do="tools" aria-label="Инструменты. В гараже есть ${tool.name}">
+          ${toolSeal('have')}<span><small>Инструменты ${icon('arrow')}</small><b>${tool.name}</b></span>
+        </button>
+        ${counter(delta(q.gain),'К прибыли')}
+      </div>
+      <div class="math">${bill}</div>
       <div class="sideBy">${back(destination)}${primary}</div>`;
   }
-  tools(title,back){
-    const b=this.a.business,line=this.line,branch=RACK[line],level=b.tools[line];
+  // One route per damaged part. Prefer a tool that can unlock a repair
+  // immediately, then an affordable prerequisite for this particular car.
+  routes(){
+    const b=this.a.business,c=this.source,budget=gearBudget(b),balance=repairBudget(b,c);
+    return c.faults.filter(id=>!equipped(b,id)).map(id=>{
+      const {line,level}=needTool(id),tier=b.tools[line];
+      const next=RACK[line].items[tier],direct=level===tier+1;
+      const rank=budget<next[1]?3:!direct?2:balance-next[1]<REPAIRS[id].part?1:0;
+      return {id,line,level,rank};
+    }).sort((a,b)=>a.rank-b.rank);
+  }
+  tools(back){
+    const b=this.a.business,line=this.line,branch=RACK[line],level=b.tools[line],c=this.source;
+    const routes=this.routes(),target=routes.find(row=>row.line===line);
     const tabs=RACK.map((r,i)=>{
-      const tier=b.tools[i],id=r.items[Math.min(tier,r.items.length-1)][2];
-      return `<button data-do="rack-${i}" aria-pressed="${line===i}">${partIcon(id)}<b>${r.title}</b><span>${r.items.map((_,j)=>'<i class="'+(j<tier?'filled':'')+'"></i>').join('')}</span></button>`;
+      const tier=b.tools[i],needed=routes.find(row=>row.line===i);
+      const id=r.items[1][2];
+      const label=r.title+' · '+tier+' из '+r.items.length+(needed?'. Нужен для ремонта '+model(c.n).name:'');
+      return `<button data-do="rack-${i}" aria-pressed="${line===i}" aria-label="${label}" class="${needed?'needed':''}">${partIcon(id)}<b>${r.title}</b><span>${r.items.map((_,j)=>'<i class="'+(j<tier?'filled':'')+'"></i>').join('')}</span></button>`;
     }).join('');
+    const item=branch.items[level],budget=gearBudget(b),short=item?Math.max(0,item[1]-budget):0;
     const list=branch.items.map(([name,price,id],j)=>{
       const has=level>j,now=j===level;
       const label=REPAIRS[id]?.action||'Заменить масло';
-      return `<div class="gearTier ${has?'owned':now?'unlocks':'later'}"><i>${has?icon('check'):now?j+1:icon('lock')}</i>
+      return `<div class="gearTier ${has?'owned':now?'unlocks'+(short?' limited':''):'later'}"><i>${has?icon('check'):now?j+1:icon('lock')}</i>
         <span><b>${name}</b><small>${label}</small></span><strong>${has?'Есть':money(price)}</strong></div>`;
     }).join('');
-    const item=branch.items[level],budget=gearBudget(b),short=item?Math.max(0,item[1]-budget):0;
-    const complete=!item,requested=this.gearBack==='inspection'&&needTool(this.id)?.line===line;
-    const obtained=requested&&equipped(b,this.id);
-    const bought=this.purchasedLine===line;
-    const prompt=obtained?(bought?'Куплено · ':'В гараже · ')+needTool(this.id).name:
-      complete?'Все инструменты в комплекте':
-      requested&&item[2]!==this.id&&!short?'Сначала купи «'+item[0]+'»':
-      bought&&short?'Куплено · '+branch.items[level-1][0]:
-      short&&b.cash>=item[1]?'Часть денег оставлена на машину и детали':
-      short?'Не хватает '+money(item[1]-b.cash):
-      this.gearBack==='inspection'&&item[2]===this.id?'Откроется ремонт на этой машине':'Останется '+money(b.cash-item[1]);
-    const done=obtained||complete||bought&&short&&!requested;
-    const primary=done?action(this.gearBack,obtained?b.car?'К ремонту':'К осмотру':this.gearBack==='market'?'На авторынок':'К машине','check'):
-      action('upgrade-'+line+'-'+(level+1),(level?'Улучшить':'Купить')+' за '+money(item[1]),'service','call',short>0);
+    const bought=this.purchasedLine===line?branch.items[level-1]:null;
+    const unlocked=bought&&repairQuote(b,c,bought[2]);
+    const car=model(c.n).name;
+    let prompt,limited=false;
+    if(unlocked){
+      limited=!unlocked.ready;
+      prompt=unlocked.ready?'Доступен ремонт · '+REPAIRS[unlocked.id].short:'На деталь не хватает '+money(unlocked.short);
+    }else if(!item)prompt='Все инструменты в комплекте';
+    else if(bought)prompt='Куплено · '+bought[0];
+    else if(short){
+      limited=true;
+      prompt=b.cash>budget?'Резерв на '+(b.car?'расходники':'авто и детали')+' · '+money(b.cash-budget):
+        'На инструменты есть '+money(budget);
+    }else if(target&&item[2]!==target.id)prompt=car+' · Для ремонта нужен уровень '+target.level;
+    else if(target){
+      const def=REPAIRS[target.id],missing=def.part+item[1]-repairBudget(b,c);
+      limited=missing>0;
+      prompt=missing>0?'После покупки на деталь не хватит '+money(missing):car+' · '+def.short+' · '+delta(def.value-def.part)+' к прибыли';
+    }else prompt='Останется '+money(b.cash-item[1]);
+    const toInspection=this.gearBack==='inspection'&&repairQuote(b,c,this.id)?.ready;
+    const returnLabel=toInspection?'К осмотру':b.car?'К машине':'На рынок';
+    // A second tap after a purchase must never buy the following tier.
+    let primary;
+    if(bought||!item){
+      const another=item&&!short?action('rack-'+line,'Ещё','arrow','secondary'):'';
+      primary=another+action(this.gearBack,returnLabel,'check');
+    }else{
+      const label=short?'Не хватает '+money(short):'Купить за '+money(item[1]);
+      primary=back(this.gearBack)+action('upgrade-'+line+'-'+(level+1),label,short?'lock':'service','call',short>0);
+    }
     return `<div class="toolHeading"><h1>Инструменты</h1><b>${branch.title} · ${level}/${branch.items.length}</b></div>
       <div class="rackTabs">${tabs}</div><div class="gearList">${list}</div>
-      <p class="toolNote ${short&&!done?'limited':''}" role="status">${prompt}</p>
-      <div class="sideBy">${back(this.gearBack)}${primary}</div>`;
+      <p class="toolNote ${limited?'limited':''}" role="status">${prompt}</p>
+      <div class="sideBy">${primary}</div>`;
   }
   park(){
     const a=this.a,b=a.business,c=b.car,s=a.s,l=a.g.spec;
@@ -89433,13 +89493,14 @@ class OrderDesk{
     this.park();this.d.glint();a.audio.chime(1,true);
     a.log('event','repair-complete',{id,gain:this.added});
   }
-  async openTools(back,line){
+  async openTools(back){
     const a=this.a,b=a.business;
-    if(back!=='tools')this.gearBack=back;
-    this.purchasedLine=null;
-    this.line=line??Math.max(0,RACK.findIndex((r,i)=>b.tools[i]<r.items.length));
+    if(!['home','market','showroom','yard','inspection'].includes(back))return;
+    this.gearBack=back;
+    this.purchasedLine=null;this.bought=new Set();
+    this.line=this.routes()[0]?.line??Math.max(0,RACK.findIndex((r,i)=>b.tools[i]<r.items.length));
     const token=a.pending;
-    const from=this.d.el.querySelector('[data-do="getTool"],[data-do="tools"]');
+    const from=this.d.el.querySelector('[data-do="tools"]');
     const waiting=setTimeout(()=>{
       if(from?.isConnected&&a.screen===back)from.textContent='Готовим стенд…';
     },240);
@@ -89452,22 +89513,25 @@ class OrderDesk{
     const [name,value,id]=cmd.split('-'),k=Number(value);
     if(name==='inspect'){
       if(!['home','market','showroom','yard','inspection'].includes(s))return;
-      if(!c&&b.lots[k]&&d.selected!==k){
+      // Check the requested lot before changing the selection or moving
+      // the camera. A stale input may refer to a now unaffordable part.
+      if(!repairQuote(b,c||b.lots[k],id)?.ready)return;
+      if(!c&&d.selected!==k){
         d.selected=k;
         if(!await a.enter(b.lots[k].n,true,'market'))return;
       }
-      if(!this.source?.faults.includes(id))return;
       this.id=id;d.show('inspection');return;
     }
     if(name==='tools')return this.openTools(s);
-    if(name==='getTool'&&s==='inspection')return this.openTools(s,needTool(this.id).line);
     if(name==='rack'&&s==='tools'&&RACK[k]){
+      this.purchasedLine=null;
       this.line=k;d.show('tools');return;
     }
     if(name==='upgrade'&&s==='tools'&&k===this.line&&upgradeTool(b,k,Number(id))){
       d.store();a.audio.phase(3,true);a.buzz([12,36,22]);
       a.log('event','equipment',{line:k,tier:b.tools[k],cash:b.cash});
       this.purchasedAt=a.t;this.purchasedLine=k;
+      this.bought.add(RACK[k].items[b.tools[k]-1][2]);
       d.show('tools');
       return;
     }
@@ -89491,6 +89555,8 @@ const digits=n=>Math.round(n).toString().replace(/\B(?=(\d{3})+(?!\d))/g,' ');
 const money=n=>(n<0?'−':'')+'$'+digits(Math.abs(n));
 const delta=n=>(n>0?'+':'')+money(n);
 const counter=(value,caption,cls='')=>`<div class="counter ${cls}"><small>${caption}</small><b>${value}</b></div>`;
+const profitCounter=(amount,caption='Прибыль')=>counter(delta(amount),amount<0?'Убыток':caption,
+  amount<0?'loss':amount===0?'balance':'value');
 const iconButton=(cmd,name,title)=>`<button class="circle" data-do="${cmd}" aria-label="${title}">${icon(name)}</button>`;
 const action=(cmd,text,symbol='arrow',cls='call',disabled=false)=>
   `<button class="${cls}" data-do="${cmd}" ${disabled?'disabled':''}><span>${text}</span>${symbol?icon(symbol):''}</button>`;
@@ -89591,8 +89657,11 @@ class Dealer{
   async tryCar(n=1,key='work'){
     const a=this.a;n=Number(n);if(!model(n))return a.g?false:this.career();
     if(key==='tools'||key==='inspection'){
-      await this.tryCar(1,'market');
+      if(!await this.tryCar(1,'market'))return false;
       if(key==='tools')return this.desk.openTools('market');
+      // This shortcut demonstrates a repairable lamp in the trial save.
+      const {line,level}=needTool('lamp');
+      if(!a.demo||!upgradeTool(a.demo,line,level))return false;
       return this.desk.handle('inspect-0-lamp');
     }
     if(key==='jobs'||STATIONS.includes(key)){
@@ -89638,16 +89707,21 @@ class Dealer{
   pose(scene){
     const a=this.a,c=a.cine;
     // The projected hull is centred between the wallet and the dealership desk.
-    a.s.pose(c.yaw,c.pitch,c.zoom,0,(this.shift??.2)-ORBIT.optics.focusY,null,null,this.focal);
+    // Fit the whole car between the actual controls, including at the short
+    // Safari viewport height. Ease out of the limit for part close-ups.
+    const available=this.frameHeight??ORBIT.optics.height;
+    const height=available+(ORBIT.optics.height-available)*(this.focal?.mix||0);
+    a.s.pose(c.yaw,c.pitch,c.zoom,0,(this.shift??.2)-ORBIT.optics.focusY,null,null,this.focal,height);
   }
   layout(){
     const box=this.el.getBoundingClientRect(),dock=this.el.querySelector('.dock');
     if(!box.height||!dock)return;
-    const top=this.el.querySelector('.cashBar').getBoundingClientRect().bottom-box.top;
+    const top=Math.max(...[...this.el.querySelectorAll('.cashBar,.ribbon,.lotName')]
+      .map(e=>e.getBoundingClientRect().bottom-box.top));
     const end=box.height-dock.offsetHeight;
     this.desk.viewport={w:box.width,h:box.height,centre:(top+end)*.5,space:Math.max(92,end-top-10)};
-    this.shift=clamp(1-(end+top)/box.height,.061,.455);
-    if(this.a.screen==='home')this.shift-=.044;
+    this.frameHeight=Math.min(ORBIT.optics.height,this.desk.viewport.space/box.height);
+    this.shift=1-(end+top)/box.height;
   }
   mods(flags){
     const a=this.a;
@@ -89671,13 +89745,14 @@ class Dealer{
       const status=this.el.querySelector('.repairHead.recent');
       if(status&&a.business.car){
         status.classList.remove('recent');
-        status.firstElementChild.textContent=a.business.car.faults.every(id=>repaired(a.business.car,id))?'Все повреждения устранены':'Выбери ремонт';
+        status.querySelector('strong').textContent='Ремонт';
+        status.querySelector('span').textContent=this.desk.repairCaption(a.business.car);
       }
     }
     if(this.glide){
       if(a.input?.viewHeld){this.glide=null;a.winYaw=a.cine.yaw;}
       else this.focusAt(t);
-    }else if(!a.input?.viewHeld&&!reduceMotion&&!['haggle','inspection'].includes(a.screen)){
+    }else if(!a.input?.viewHeld&&!reduceMotion&&!['haggle','inspection','tools'].includes(a.screen)){
       a.cine.yaw=a.winYaw+Math.max(0,t-a.winClock)*CFG.market.turnRate;
     }
     if(a.screen==='haggle'){
@@ -89732,6 +89807,9 @@ class Dealer{
   }
   show(scene,{focus=false}={}){
     const a=this.a,b=a.business,l=a.g.spec,n=a.g.num,c=b.car;
+    // Shopping can consume the cash reserved by an open inspection.
+    if(scene==='inspection'&&!repairQuote(b,this.desk.source,this.desk.id)?.ready)
+      scene=c?this.desk.resume:'market';
     const isNew=scene!==a.screen;
     const balance=scene==='receipt'&&this.awardAt!=null&&!reduceMotion?b.cash-b.history[0].price:b.cash;
     const top=`<div class="cashBar">
@@ -89750,10 +89828,8 @@ class Dealer{
     if(scene==='home'){
       prompt='<div class="ribbon">Моя первая машина</div>';
       html=title(specLine,'Фургон «Коа»',counter(money(l.value),'После мойки и ТО','value'))+
-        `<div class="repairRail"><div class="repairHead"><span>Осмотри повреждения</span><b>Нажми на значок</b></div>
-          ${desk.summary(c,'garage',0)}</div>
-        <div class="math"><span>Твой фургон <b>Бесплатно</b></span><span>Расходники <b>${money(l.partsCost)}</b></span></div>`+
-        action('buy','Начать с мойки','arrow');
+        desk.rail(c)+`<div class="math"><span>Твой фургон <b>Бесплатно</b></span><span>Расходники <b>${money(l.partsCost)}</b></span></div>`+
+        action('buy','Начать мойку за '+money(l.partsCost));
     }else if(scene==='market'){
       flags=0;prompt='<div class="ribbon">Авторынок</div>';
       html=desk.market(l,b,title);
@@ -89763,9 +89839,9 @@ class Dealer{
     }else if(scene==='inspection'){
       flags=c?.mods||0;
       prompt='<div class="ribbon">'+(c?'Мой гараж':'Осмотр лота')+'</div>';
-      html=desk.inspection(title,back);
+      html=desk.inspection(back);
     }else if(scene==='tools'){
-      flags=c?.mods||0;html=desk.tools(title,back);
+      flags=c?.mods||0;html=desk.tools(back);
     }else if(scene==='tuning'){
       // Start on the best affordable single change. No money changes hands until Apply.
       if(isNew||this.upgrade==null){
@@ -89780,7 +89856,7 @@ class Dealer{
       const diff=best.profit-Math.max(...bids(c).map(q=>q.profit));
       const cost=i<0?0:modCost(n,i),owned=i<0||c.mods&(1<<i);
       prompt=plate;
-      html=title(i===2?'Цвет · '+l.shade:'Мастерская',owned?'Установлено':MOD_NAMES[i],counter(delta(best.profit),'Прибыль','value'))+
+      html=title(i===2?'Цвет · '+l.shade:'Мастерская',owned?'Установлено':MOD_NAMES[i],profitCounter(best.profit))+
         '<div class="mods">'+MOD_NAMES.map((name,j)=>{
           const on=!!(c.mods&(1<<j));
           return `<button data-do="mod${j}" aria-pressed="${i===j}"><i class="swatch mod${j}" style="--coat:${l.coat}"></i>
@@ -89792,16 +89868,16 @@ class Dealer{
       const offers=bids(c);
       if(isNew||this.customer==null)this.customer=offers.slice().sort((x,y)=>y.price-x.price)[0].i;
       prompt=plate;
-      html=title('Выбери покупателя','Предложения',counter(delta(offers[this.customer].profit),'Прибыль','value'))+
+      html=title('Выбери покупателя','Предложения',profitCounter(offers[this.customer].profit))+
         '<div class="people">'+offers.map(q=>`<button data-do="client${q.i}" aria-pressed="${q.i===this.customer}">
           ${avatar(q.i)}<span><b>${q.name} <em>· ${q.type}</em></b><small>${q.motto}</small></span><strong>${money(q.price)}</strong></button>`).join('')+'</div>'+
-        `<div class="sideBy">${back(desk.resume)}${action('deal','К сделке')}</div>`;
+        `<div class="sideBy">${back(desk.resume)}${action('deal','К сделке на '+money(offers[this.customer].price))}</div>`;
     }else if(scene==='deal'||scene==='haggle'){
       this.customer??=0;
       const offer=bids(c)[this.customer];prompt=plate;
       html=title(offer.type,offer.name+' даёт '+money(offer.price),avatar(offer.i));
       if(scene==='deal'){
-        html+=`<div class="bill"><span>Все расходы</span><b>${money(spent(c))}</b><span>Чистая прибыль</span><b class="good">${delta(offer.profit)}</b></div>
+        html+=`<div class="bill"><span>Все расходы</span><b>${money(spent(c))}</b><span>${offer.profit<0?'Убыток':'Чистая прибыль'}</span><b class="${offer.profit<0?'loss':'good'}">${delta(offer.profit)}</b></div>
           <p>Торг меняет цену. В центре получишь ${delta(negotiate(c,offer.i,.5))}, по краям ${delta(negotiate(c,offer.i,0))}.</p>
           <div class="sideBy">${back('buyers')}${action('haggle','Торг','','secondary')}${action('sell','Продать','check')}</div>`;
       }else{
@@ -89815,7 +89891,7 @@ class Dealer{
       const r=b.history[0];prompt='<div class="ribbon sold">'+icon('check')+' Продано</div>';
       const work=r.fixed?.length?' · ремонт '+r.fixed.length+'/3':'';
       const shots=r.base<1?`<div class="gallery">${iconButton('photo','camera','Осмотреть машину')}</div>`:gallery;
-      html=shots+title('Сделка №'+r.sale+' · '+BUYERS[r.i].name+work,l.name,counter(delta(r.gain),'Чистая прибыль','value'))+
+      html=shots+title('Сделка №'+r.sale+' · '+BUYERS[r.i].name+work,l.name,profitCounter(r.gain,'Чистая прибыль'))+
         `<div class="ledger"><span>Покупка</span><b>${money(r.paid)}</b><span>Работы и тюнинг</span><b>${money(r.spent-r.paid)}</b>
         <span>Продажа${r.bonus?' · торг '+delta(r.bonus):''}</span><b>${money(r.price)}</b></div>
         <div class="shelf"><span>Коллекция</span>${b.book.map(x=>'<i class="'+(x?'owned':'')+'"></i>').join('')}<b>${distinct(b)} / 10</b></div>`+
@@ -89825,10 +89901,9 @@ class Dealer{
       html=title('Вся коллекция собрана','Мастер гаража')+
         `<div class="ledger"><span>Успешных сделок</span><b>${b.sold}</b><span>Лучшая сделка</span><b>${delta(b.best)}</b>
         <span>Общая прибыль</span><b class="good">${delta(b.profit)}</b></div>
-        <div class="sideBy">${action('garage','Гараж','garage','secondary')}${action('next','На рынок')}</div>`;
+        <div class="sideBy">${action('garage','Коллекция','','secondary')}${action('next','На рынок')}</div>`;
     }
-    const link=['home','market','showroom','yard','inspection'].includes(scene)?desk.rackButton():'';
-    this.el.innerHTML=top+prompt+link+`<div class="dock">${html}</div>`;
+    this.el.innerHTML=top+prompt+`<div class="dock">${html}</div>`;
     this.mods(flags);this.condition();a.winClock=a.t+1400;a.winYaw=a.cine.yaw;
     if((isNew||focus)&&a.screen!=='inspection')a.cine.zoom=1;
     this.inspect(scene);
@@ -89850,15 +89925,15 @@ class Dealer{
       a.cine.zoom=1;
       return a.showcase(a.t,true,false);
     }
-    if(cmd==='buy'&&(s==='home'||s==='market'||s==='inspection'&&(!c||b.status==='home'))){
-      const n=a.g.num;
-      if(!buyCar(b,n))return;
+    if(cmd==='buy'&&(s==='home'||s==='market')||cmd==='buyRepair'&&s==='inspection'&&(!c||b.status==='home')){
+      const n=a.g.num,job=s==='inspection'?this.desk.id:null;
+      if(!buyCar(b,n,job))return;
       this.desk.doneAt=null;this.store();a.log('event','purchase',{n,paid:spent(b.car),cash:b.cash});
       a.audio.tight();a.buzz(23);
       const entered=await a.enter(n,true,'work');
-      if(s==='inspection'&&entered){
-        this.desk.park();
-        this.show('inspection');
+      if(job&&entered){
+        a.log('event','repair-start',{car:n,id:job,cash:b.cash});
+        await a.bay.open();
       }
       return entered;
     }
