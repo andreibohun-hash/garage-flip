@@ -87355,10 +87355,7 @@ class PortraitMenus extends Interface{
   }
   help(){
     const a=this.a,g=a.g,screen=this.returnTo;
-    const topic=screen==='home'?'wash':screen==='service'?(a.bay.extra||'engine'):
-      screen==='game'?(inCabin(g)?'cabin':workPhase(g)?'body':'wash'):
-      ['inspection','yard','showroom','tools'].includes(screen)?'repairs':
-      ['buyers','deal','haggle','receipt','tuning','compare'].includes(screen)?'sell':'market';
+    const repairLesson=id=>id+(id==='wheel'?3:2);
     const sections=[
       ['wash','Мойка',[
         ['car1','water','Прицел и вода','Зажми где удобно и веди струю по кузову'],
@@ -87379,7 +87376,7 @@ class PortraitMenus extends Interface{
         ['market','garage','Два лота','Сравни цены, повреждения и прибыль'],
         ['tools','service','Инструменты','Серый замок снимается покупкой инструмента'],
         ['inspection','find','Осмотр и покупка','Галочка открывает осмотр. Знак $ — не хватает на деталь']]],
-      ['repairs','Ремонт',STATIONS.map(id=>[id+(id==='wheel'?3:2),id,REPAIRS[id].action,
+      ['repairs','Ремонт',STATIONS.map(id=>[repairLesson(id),id,REPAIRS[id].action,
         needTool(id).name+' · Детали '+money(REPAIRS[id].part)])],
       ['sell','Продажа',[
         ['compare1','compare','До и после','Потяни разделитель и сравни салон'],
@@ -87387,14 +87384,21 @@ class PortraitMenus extends Interface{
         ['buyers2','spark','Покупатели','Выбери цену. Можно продать сразу'],
         ['haggle2','turn','Торг','Останови бегунок в центре. По краям цена упадёт']]]
     ];
-    const order=topic==='cabin'?'body':STATIONS.includes(topic)?'repairs':topic;
-    const current=sections.find(row=>row[0]===order);
-    const focus=order==='body'?'tool'+a.head:topic==='wash'?['car1','foam1','sponge1','rinse1'][g.phase]:
-      topic==='engine'?({drain:'oil1',pour:'pour1',filterOut:'filter2',filterIn:'filter2',tyres:'tyres4',
-        terminals:'battery3',battery:'battery3',plugs:'plugs6',coolant:'coolant5'})[a.bay.job]:
-      STATIONS.includes(topic)?current[2].find(row=>row[1]===topic)[0]:
-      ({tools:'tools',inspection:'inspection',tuning:'tuning2',haggle:'haggle2',compare:'compare1'})[screen];
-    if(focus)current[2].sort((a,b)=>Number(b[0]===focus)-Number(a[0]===focus));
+    // Resolve the lesson first. Its own section always opens, even if a
+    // topic (inspection or equipment, for example) moves in the catalogue.
+    let focus=({home:'car1',tools:'tools',inspection:'inspection',showroom:'tuning2',
+      tuning:'tuning2',buyers:'buyers2',deal:'buyers2',haggle:'haggle2',compare:'compare1'})[screen]||'market';
+    if(screen==='game')focus=workPhase(g)?'tool'+a.head:['car1','foam1','sponge1','rinse1'][g.phase];
+    if(screen==='service')focus=a.bay.extra?repairLesson(a.bay.extra):({
+      drain:'oil1',pour:'pour1',filterOut:'filter2',filterIn:'filter2',tyres:'tyres4',
+      terminals:'battery3',battery:'battery3',plugs:'plugs6',coolant:'coolant5'
+    })[a.bay.job];
+    if(screen==='yard'){
+      const b=a.business,id=b.car.faults.find(id=>repairQuote(b,b.car,id).ready);
+      focus=id?repairLesson(id):canOffer(b)?'buyers2':'tools';
+    }
+    const [order,,entries]=sections.find(([,,rows])=>rows.some(([key])=>key===focus))||sections[0];
+    entries.sort((a,b)=>Number(b[0]===focus)-Number(a[0]===focus));
     const row=([key,pic,title,detail])=>`<button class="lessonStart" data-cmd="lesson" data-topic="${key}">
       ${typeof pic==='number'?toolPic(pic):STATIONS.includes(pic)?partIcon(pic):icon(pic)}
       <span><b>${title}</b><small>${detail}</small></span>${icon('play')}</button>`;
