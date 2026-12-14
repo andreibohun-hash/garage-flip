@@ -84206,20 +84206,37 @@ class Effects {
 class WashAudio {
   constructor(off,report){
     this.off=off;this.report=report;
-    this.ctx=null;this.on=false;this.paused=false;this.level=1;this.head=0;
+    this.ctx=null;this.standby=null;this.on=false;this.paused=false;this.level=1;this.head=0;
     this.lastContact=-200;this.soundRng=mulberry32(91841);
+  }
+  prepare(){
+    // On touch WebKit, opening the audio device from pointerdown can block
+    // touchstart long enough for Safari to take an edge drag for navigation.
+    // No nodes are created or connected before the player's first gesture.
+    if(this.off||this.ctx||this.standby)return;
+    const C=window.AudioContext||window.webkitAudioContext;
+    if(!C)return;
+    try{
+      const c=this.standby=new C();
+      if(c.state==='running')c.suspend().catch(()=>{});
+    }catch{} // Gesture-only devices retry in unlock().
   }
   unlock(){
     if(this.off)return;
+    // Safari can leave user activation off throughout a drag. Wait for a
+    // tap before scheduling one-shots, or they all play together on resume.
+    if(this.standby&&navigator.userActivation?.isActive===false)return;
     try{
+      const prepared=!!this.standby;
       if(!this.ctx)this.init();
-      if(this.ctx&&['suspended','interrupted'].includes(this.ctx.state))this.ctx.resume().catch(()=>{});
+      if(this.ctx&&(prepared||['suspended','interrupted'].includes(this.ctx.state)))this.ctx.resume().catch(()=>{});
     }catch{this.ctx=null;}
   }
   init(){
     const C=window.AudioContext||window.webkitAudioContext;
     if(!C)return;
-    const c=this.ctx=new C();
+    const c=this.ctx=this.standby||new C();
+    this.standby=null;
     this.out=c.createGain();this.out.gain.value=.64;
     const limit=c.createDynamicsCompressor();limit.threshold.value=-16;limit.ratio.value=5;
     this.out.connect(limit).connect(c.destination);
@@ -86266,7 +86283,9 @@ class Game {
       this.input=new Controls(this);
     });
     this.shared=shared;
-    await this.dealer.begin(hash);
+    const opening=this.dealer.begin(hash);
+    if(navigator.maxTouchPoints&&CSS.supports('-webkit-touch-callout','none'))this.audio.prepare();
+    await opening;
     this.started=true;
     const run=()=>{
       if(this.fatal)return;
@@ -87600,6 +87619,10 @@ class Controls{
     this.rail.addEventListener('lostpointercapture',e=>this.endZoom(e.pointerId));
     this.lastKeyAt=0;this.keyboard=null;this.mouseInside=false;
     document.addEventListener('pointerdown',()=>a.audio.unlock(),{capture:true,passive:true});
+    // A real release can grant user activation if the initial touch could not.
+    document.addEventListener('pointerup',e=>{
+      if(e.isTrusted&&e.pointerType!=='mouse'&&(a.audio.standby||a.audio.ctx?.state==='suspended'))a.audio.unlock();
+    },{capture:true,passive:true});
     this.area.addEventListener('pointerdown',e=>this.down(e));
     this.area.addEventListener('pointermove',e=>this.move(e));
     this.area.addEventListener('lostpointercapture',e=>this.up(e,true));
