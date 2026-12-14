@@ -84639,7 +84639,7 @@ class Haptics{
     this.next=0;this.quiet=0;this.running=false;
   }
   send(pattern){
-    if(!this.supported)return false;
+    if(!this.supported||this.device.userActivation?.hasBeenActive===false)return false;
     try{return this.device.vibrate(pattern)!==false;}catch{return false;}
   }
   cue(ms){
@@ -89850,6 +89850,19 @@ class Dealer{
     encode(U.uFaults,false);encode(U.uOriginal,true);
     a.s.reflectAt=-1;
   }
+  bidHint(){
+    return this.slowBid?'В центре бегунок замедлится. Нажми «Продать сейчас» в золотой зоне.':
+      'Нажми в золотой зоне, чтобы получить лучшую цену. Сделка закроется сразу.';
+  }
+  resumeBid(){
+    const a=this.a,slow=a.coach.wants('haggle');
+    if(this.slowBid===slow)return;
+    const cycle=bidPhase(a.t-this.offerAt,this.slowBid);
+    this.offerAt=a.t-bidElapsed(cycle,slow);
+    this.slowBid=slow;
+    this.el.querySelector('.bidTip').textContent=this.bidHint();
+    for(const el of this.el.querySelectorAll('.inZone'))el.classList.remove('inZone');
+  }
   tick(t){
     const a=this.a;
     if(this.desk.doneAt!=null&&t-this.desk.doneAt>=3200){
@@ -89998,7 +90011,7 @@ class Dealer{
         this.offerAt=a.t;
         this.slowBid=a.coach.wants('haggle');
         const {good,perfect}=CFG.market;
-        html+=`<p class="bidTip">${this.slowBid?'В центре бегунок замедлится. Нажми «Продать сейчас» в золотой зоне.':'Нажми в золотой зоне, чтобы получить лучшую цену. Сделка закроется сразу.'}</p>
+        html+=`<p class="bidTip">${this.bidHint()}</p>
          <div class="haggle"><div id="bar"><i style="width:${good*200}%"></i><b style="width:${perfect*200}%"></b><em id="needle"></em></div>
          <div>${[0,.36,.5,.64,1].map(f=>'<span>'+delta(negotiate(c,offer.i,f))+'</span>').join('')}</div></div>`+action('strike','Продать сейчас','check');
       }
@@ -90465,6 +90478,7 @@ class GarageCoach{
     this.tip=null;this.bidBand=null;
     this.a.ui.frame.classList.remove('introGrip');
     if(screen==='game')this.stageUI();
+    if(screen==='haggle')this.a.dealer.resumeBid();
     if(screen==='yard')this.did('garage');
     if(screen==='receipt')this.did('deal');
     if(screen==='menu'||screen==='load')this.flush();
@@ -90528,8 +90542,6 @@ class GarageCoach{
     if(bay.task.kind==='meter')this.did('meter');
     this.hide();
   }
-  // The negotiation is one uninterrupted interaction. Freezing the chosen
-  // speed for this attempt avoids a jump when the player opens settings.
   bid(t,f){
     const d=this.a.dealer;
     if(!d.slowBid||!this.enabled)return;
