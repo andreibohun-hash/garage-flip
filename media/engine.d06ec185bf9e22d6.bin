@@ -85491,6 +85491,7 @@ class Travel{
   }
   follow(t,from){
     const a=this.a,g=a.g;
+    a.coach.completeStage(g.phase);
     a.snapshot=null;a.undo=null;a.stop(false);a.input.nextTool();
     a.lastPart=-1;a.clearAim();
     const duration=this.moveToZone(t);
@@ -86011,7 +86012,7 @@ class Workshop{
   update(t){
     const a=this.a,g=a.g;
     this.showProgress(g);
-    if(a.active||a.bot||t<this.hintAt){this.hint.hidden=true;return;}
+    if(a.active||a.bot||!a.coach.enabled||a.coach.wants('tool'+a.head)||t<this.hintAt){this.hint.hidden=true;return;}
     if(!this.suggest)this.suggest=panelTarget(g);
     if(!this.suggest)return;
     const sec=(t-this.hintAt)/1000,wheel=g.work.panel.kind===6;
@@ -86053,8 +86054,36 @@ const turnDistance=(a,b)=>Math.atan2(Math.sin(b-a),Math.cos(b-a));
 // A single origin can hold multiple games. Read and write only the Garage Flip key.
 const SAVE='garage-flip.v1';
 const PREFERENCES=['mute','buzz','jetBuzz','quality','sensitivity','camera'];
+// A lesson is remembered for an action, never for opening a screen. Replays
+// have their own ledger, just like demo cars have their own money and parts.
+function newIntro(enabled=true){return {enabled,done:{}};}
+function loadIntro(saved,b,job){
+  const progress=newIntro(saved?.enabled!==false),d=progress.done;
+  if(saved?.done&&typeof saved.done==='object'){
+    for(const [id,value] of Object.entries(saved.done)){
+      if(value===1&&/^[a-z][a-z0-9-]{0,40}$/.test(id))d[id]=1;
+    }
+  }else{
+    // Do not push an established garage through the beginning again.
+    if(b.sold||b.car?.base>=CFG.market.cleaning||b.status==='service'){
+      for(const id of ['wash0','wash1','wash2','wash3','turn','zoom','garage','tool5','tool6'])d[id]=1;
+    }
+    if(b.sold){
+      for(const id of ['job-drain','job-pour','compare','offers','deal','receipt'])d[id]=1;
+      if(b.sold>1||b.car)d.market=1;
+      if(b.history.some(row=>row.bonus))d.haggle=1;
+    }else if(job?.phase>=0){
+      for(let i=0;i<Math.min(4,job.phase);i++)d['wash'+i]=1;
+    }
+    if([b.car,...b.history].some(row=>row?.mods))d.mods=d.tune=1;
+    if(b.history.some(row=>row.fixed?.length))d.inspect=d.parts=1;
+  }
+  if(b.status!=='home'||investment(b)>0)d.start=1;
+  if(investment(b)>0)d.tools=d.equipment=1;
+  return progress;
+}
 function defaults(){
-  return {unlockAll:false,mute:false,buzz:true,jetBuzz:true,sensitivity:1,camera:'orbit',quality:'auto',seen:false,checkpoints:{},business:newBusiness()};
+  return {unlockAll:false,mute:false,buzz:true,jetBuzz:true,sensitivity:1,camera:'orbit',quality:'auto',seen:false,checkpoints:{},business:newBusiness(),intro:newIntro()};
 }
 // Receipts have already been paid. Validate their numbers without recalculating
 // historic quotes (prices of new listings can change in a later release).
@@ -86131,6 +86160,7 @@ function loadSave(){
     const b=p.business;
     if(!validBusiness(b))return base;
     base.business=b;
+    base.intro=loadIntro(p.intro,b,p.checkpoints?.[b.car?.n]);
     const job=p.checkpoints?.[b.car?.n];
     if(b.status==='work'&&job?.file===model(b.car.n)?.file&&typeof job.code==='string')
       base.checkpoints[b.car.n]=job;
@@ -86243,6 +86273,7 @@ class Game {
     this.setQuality(this.save.quality);
     this.dealer=new Dealer(this);
     this.bay=new Mechanic(this);
+    this.coach=new GarageCoach(this);
   }
   get t(){return this.clock.now();}
   // A sales view does not cast rays. Cache one picking tree with the current
@@ -86276,6 +86307,9 @@ class Game {
   }
   async initialize(){
     this.orient();
+    // The opening logo only uses Latin. Warm its Cyrillic counterpart
+    // while the first model is loading so prices stay in place on entry.
+    document.fonts?.load('700 25px OS','Коа').catch(()=>{});
     const hash=location.hash.slice(1).toLowerCase();
     if(hash==='unlock'){this.save.unlockAll=true;persist(this.save);}
     const shared=Promise.all([this.s.shared(),binary('lance.glb')]).then(([,lance])=>{
@@ -86308,7 +86342,7 @@ class Game {
         this.resize(true);
       }
     });
-    window.addEventListener('pagehide',()=>{this.haptics.stop();this.checkpoint();});
+    window.addEventListener('pagehide',()=>{this.haptics.stop();this.checkpoint();this.coach.flush();});
     window.addEventListener('hashchange',()=>this.openLink(location.hash.slice(1).toLowerCase()));
     this.s.canvas.addEventListener('webglcontextlost',event=>{
       event.preventDefault();this.lost=true;this.syncPause();this.input.releaseAll();this.bay.cancel();this.checkpoint();
@@ -86331,6 +86365,7 @@ class Game {
   }
   resize(force=false){
     this.orient();
+    this.coach.invalidate();
     if((this.s.resize()||force)&&this.g&&this.screen!=='load'&&!this.lost){
       if(DEAL_SCREENS.includes(this.screen))this.dealer.layout();
       this.applyView();this.ui.layout?.();
@@ -86349,11 +86384,12 @@ class Game {
     const modal=['menu','help','settings','reset','clear'].includes(screen);
     $('#overlay').hidden=!modal;$('#win').hidden=screen!=='win';
     $('#split').hidden=screen!=='compare';
+    this.coach.enter(screen);
     this.syncPause();
     if(modal||screen==='load'){this.ui.clearMessage();this.input?.releaseAll();this.bot=false;}
     this.log('screen',screen);
   }
-  async enter(n=1,fresh=true,stage='work'){
+  async enter(n=1,fresh=true,stage='work',pass=0){
     n=Number(n);if(!model(n))return false;
     const token=++this.pending;
     this.input?.releaseAll();this.stop();
@@ -86381,12 +86417,18 @@ class Game {
     }
     if(!g||token!==this.pending)return false;
     this.g=g;this.lastPart=-1;this.compareBack=null;
+    if(this.demo&&stage==='work'&&pass&&CFG.stages[pass]){
+      // Start a practice pass with the same empty field and opposite end
+      // of the camera route that a real tool change would produce.
+      g.phase=pass;resetGuidePass(g);g.clean=overall(g);
+    }
     this.dealer.condition();
     this.preview=this.demo?stage:null;this.cabinReel=false;
     const early=['receipt','final'].includes(stage)&&this.business.history[0]?.base<CFG.market.cleaning;
     const clean=!['work','home','market'].includes(stage)&&!early;
     if(clean){
-      const target=stage==='cabin'?g.plan.findIndex(op=>op.tool>=22):stage==='repair'?CFG.stages.length:g.plan.length-1;
+      const target=stage==='cabin'?g.plan.findIndex(op=>op.tool>=22):
+        stage==='repair'?Math.max(CFG.stages.length,g.plan.findIndex(op=>op.tool===pass)):g.plan.length-1;
       g.phase=target;
       const step=currentStep(g);
       g.work=makePanel(g.spec,g.pace,g.sites[step.site],step.tool);
@@ -86506,6 +86548,7 @@ class Game {
     this.ui.select(i);this.audio.select(i);
     this.fx('coupling',380);this.buzz(9);
     this.ui.message(i===1?'Турбо · узкая струя':'Веер · широкая струя',1460,i===1?'power':'fan');
+    this.coach.did('turbo');
     this.log('input','nozzle',i);
     return true;
   }
@@ -86522,6 +86565,7 @@ class Game {
     if(this.head>=4)this.audio.touch(this.head);else this.audio.jet(true,this.head);
     this.s.effects.tool.ready(this.startAt,true);
     this.aim(x,y);this.input?.syncTrigger?.();
+    this.coach.contact();
     this.cleanAt(this.startAt);
     if(this.head>=4&&this.active)this.buzz(7);
   }
@@ -86631,6 +86675,7 @@ class Game {
   }
   nextPhase(t){
     const g=this.g,s=this.s;
+    this.coach.completeStage(g.phase-1);
     this.snapshot=null;this.undo=null;this.stop(false);this.cancelScan();
     const bot=this.bot;
     this.input.nextTool(t);this.bot=bot;this.autoAt=t+730;
@@ -86672,6 +86717,7 @@ class Game {
   }
   finish(t){
     const g=this.g;
+    this.coach.completeStage(g.phase);
     this.stop(false);this.travel.manual();this.cancelScan();this.clearAim();
     this.bot=false;this.undo=null;
     this.input.releaseAll();this.ui.clearMessage();
@@ -86717,6 +86763,7 @@ class Game {
   }
   resumeComparison(){
     if(!this.scrub)return;
+    if(Math.abs(this.scrub.start-this.scrub.seam)>.06)this.coach.did('compare');
     // Invert the easing so the automatic wipe continues where the finger released it.
     let lo=0,hi=1;
     for(let i=0;i<15;i++){
@@ -86760,13 +86807,14 @@ class Game {
     this.cine.zoom=1;
     this.dealer.show(this.compareBack||'showroom');this.compareBack=null;
   }
-  photo(){
+  photo(guide=false){
     if(this.screen==='service')return;
     this.backScreen=this.screen;this.input.releaseAll();this.cancelScan();
     this.s.effects.hide=true;this.screenTo('photo');
     if(this.backScreen==='game')this.cine={yaw:azimuth(this.view),pitch:.145,zoom:1};
     this.s.U.uWipe.value=-1;
-    this.ui.message('Потяни для поворота · тап для выхода',2100,'camera');
+    this.showOrbit=guide&&this.coach.wants('rotate');
+    if(!this.showOrbit)this.ui.message('Потяни для поворота · тап для выхода',2100,'camera');
   }
   leavePhoto(){
     const back=this.backScreen;this.ui.clearMessage();this.s.effects.hide=back!=='game';
@@ -86781,8 +86829,12 @@ class Game {
   }
   reset(keepPreferences=false){
     this.input?.releaseAll();this.haptics.stop();this.g=null;this.bay.cancel();
+    this.coach.clear();
     const old=this.save;this.save=defaults();
-    if(keepPreferences)for(const k of PREFERENCES)this.save[k]=old[k];
+    if(keepPreferences){
+      for(const k of PREFERENCES)this.save[k]=old[k];
+      this.save.intro.enabled=old.intro.enabled;
+    }
     this.audio.mute(this.save.mute);this.setQuality(this.save.quality);
     // Reloading a link ending in #unlock must not undo an intentional reset.
     if(location.hash)try{history.replaceState(null,'',location.pathname+location.search);}catch{}
@@ -86823,10 +86875,10 @@ class Game {
     const s=this.s;
     for(const [k,end] of this.fxUntil)if(t>=end)this.endFX(k);
     if(this.screen==='service'){
-      this.bay.tick(t);this.frameAt=t;return;
+      this.bay.tick(t);this.coach.tick(t);this.frameAt=t;return;
     }
     if(this.screen==='tools'&&this.bay.lift){
-      this.bay.lift.wall(t,this.dealer.desk);this.frameAt=t;return;
+      this.bay.lift.wall(t,this.dealer.desk);this.coach.tick(t);this.frameAt=t;return;
     }
     if(!force&&this.screen==='game')this.travel.present?.(t);
     this.input?.tick(t);
@@ -86845,6 +86897,7 @@ class Game {
     }
     if(this.screen==='reveal'||this.screen==='compare')this.updateFinish(t);
     this.ui.update(t,force);
+    this.coach.tick(t);
     s.frame(t,force);
     if(this.screen==='inspection')this.bay.lift?.diagnose(t,this.dealer.desk);
     this.dealer.payout?.draw(t);
@@ -86911,13 +86964,14 @@ class Game {
       stagePercent:g?+(100*g.coverage).toFixed(2):0,levels:LEVELS.length,percent:g?+(100*g.clean).toFixed(2):0,parts:g?.parts.map(p=>({name:p.name,clean:+sectionProgress(p).toFixed(3)})),
       active:this.active,head:this.head,won:!!g?.won,auto:this.bot,t:this.t,pressure:g?.pressureMs,unlockAll:this.save.unlockAll,
       restored:done===1,overallPercent:+(100*done).toFixed(2),campaignComplete:distinct(b)===LEVELS.length,
-      career:JSON.parse(JSON.stringify(this.business)),service:this.bay.state(),net:{...GarageMedia.stats},demo:!!this.demo,
+      career:JSON.parse(JSON.stringify(this.business)),service:this.bay.state(),tutorial:this.coach.state(),net:{...GarageMedia.stats},demo:!!this.demo,
       records:this.business.book.map(v=>v?.gain||0),mute:this.save.mute,jetBuzz:this.save.jetBuzz,buzz:this.save.buzz,haptics:this.haptics.supported,view:{...this.viewing},walker:{...this.view},route:!!this.travel.route,fps:this.fps,dpr:+this.s.dpr.toFixed(2),
       calls:this.s.renderer.info.render.calls,triangles:this.s.renderer.info.render.triangles,
       transfers:{...this.s.transfers},
       error:this.s.shaderError||this.fatal?.message||null};
   }
   fail(e){
+    this.coach?.hide(true);
     this.fatal=e;this.bay?.cancel();this.haptics.stop();console.error(e);this.audio.jet(false);this.audio.release();
     this.checkpoint();showFailure(e);
   }
@@ -86936,7 +86990,7 @@ class Interface{
     $('#pause').onclick=()=>this.menu();
     $('#toYard').onclick=()=>{
       if(game.screen!=='game'||game.active||game.input?.contacts.size||game.input?.stroke)return;
-      game.audio.click();game.dealer.desk.park();
+      game.audio.click();game.coach.did('garage');game.dealer.desk.park();
     };
     const sound=$('#sound');
     if(sound)sound.onclick=()=>this.mute();
@@ -87129,7 +87183,6 @@ class Interface{
     if(a.pin&&!a.travel.route&&a.scanEnd>t){
       this.pinLocation();
     }else if(this.pin&&!this.pin.hidden)this.pin.hidden=true;
-    this.hints(t);
   }
   menu(grid=false){
     const a=this.a;
@@ -87147,7 +87200,8 @@ class Interface{
     a.winClock=a.t;a.winYaw=a.cine.yaw;a.screenTo(this.returnTo);
     a.sampleAt=performance.now();a.frames=0;
     this.update(a.t,true);
-    if(DEAL_SCREENS.includes(a.screen))a.dealer.layout();
+    if(a.screen==='home'&&!!a.dealer.el.querySelector('.introRoute')!==a.coach.first)a.dealer.show('home');
+    else if(DEAL_SCREENS.includes(a.screen))a.dealer.layout();
     if(a.screen==='service')a.bay.draw(a.t);
   }
   toggleDebug(){
@@ -87300,24 +87354,62 @@ class PortraitMenus extends Interface{
     this.sheet(which,all?'Сбросить карьеру?':'Начать заново?',`<p>${msg}</p>`,{back:null,buttons,view:'confirmSheet'});
   }
   help(){
-    const items=[
-      ['garage','Авторынок','Выбери машину по фото. На карточке видна прибыль после мойки, сервиса и доступных ремонтов. Нажми на деталь с зелёной галочкой, чтобы осмотреть её до покупки.'],
-      ['service','Ремонт','Серый замок означает, что нужен инструмент. Открой «Инструменты» рядом с ремонтом. Значок $ означает, что на деталь не хватает денег. За неё платишь один раз.'],
-      ['water','Мойка','Зажми экран в любом месте. Струя сразу бьёт в прицел. Веди пальцем, чтобы целиться. После поворота камеры отпусти и нажми снова.'],
-      ['scrub','Губка','Таким же жестом веди губку по пене. На смыве попробуй узкую турбострую. Слева можно изменить приближение.'],
-      ['fix','Кузов','Для обработки поверхности веди пальцем откуда удобно. Точечные работы начинай на метках. Присоску тяни вниз, а наклейку переставь снизу на контур.'],
-      ['hand','Салон','Коснись крупного мусора захватом. Пылесосом управляй от любой точки экрана. По пятнам веди медленно.'],
-      ['service','Сервис','Тяни за отмеченную деталь по стрелке. Наклони канистру и держи, пока не заполнишь шкалу. Курок насоса отпускай в зелёной зоне.'],
-      ['paint','Тюнинг','В мастерской примеряй улучшения. Смотри, как изменится прибыль после оплаты. Можно продать и в заводском виде.'],
-      ['spark','Продажа','У покупателей разные вкусы. Выбери лучшее предложение или рискни и поймай золотую зону на торге, чтобы получить надбавку.']
+    const a=this.a,g=a.g,screen=this.returnTo;
+    const topic=screen==='home'?'wash':screen==='service'?(a.bay.extra||'engine'):
+      screen==='game'?(inCabin(g)?'cabin':workPhase(g)?'body':'wash'):
+      ['inspection','yard','showroom','tools'].includes(screen)?'repairs':
+      ['buyers','deal','haggle','receipt','tuning','compare'].includes(screen)?'sell':'market';
+    const sections=[
+      ['wash','Мойка',[
+        ['car1','water','Прицел и вода','Зажми где удобно и веди струю по кузову'],
+        ['foam1','suds','Пена','Покрой всю сторону. Камера повернётся сама'],
+        ['sponge1','scrub','Губка','Разотри пену движениями туда-сюда'],
+        ['rinse1','rinse','Смыв и турбо','Смени насадку. Слева можно приблизить кузов']]],
+      ['body','Кузов и салон',[...toolExamples.keys()].sort((a,b)=>a-b)
+        .map(id=>['tool'+id,id,...bodyLesson[id]])],
+      ['engine','Сервис',[
+        ['oil1','service','Слив масла','Проведи ключ по дуге, чтобы открыть пробку'],
+        ['filter2','service','Масляный фильтр','Сними старый и поставь новый'],
+        ['pour1','service','Заливка масла','Наклони канистру и держи'],
+        ['tyres4','power','Манометр','Отпусти курок в зелёной зоне'],
+        ['battery3','driver','Аккумулятор','Подними зажимы и установи батарею'],
+        ['plugs6','power','Зажигание','Надень колпачки на свечи'],
+        ['coolant5','water','Антифриз','Долей жидкость в бачок']]],
+      ['market','Авторынок',[
+        ['market','garage','Два лота','Сравни цены, повреждения и прибыль'],
+        ['tools','service','Инструменты','Серый замок снимается покупкой инструмента'],
+        ['inspection','find','Осмотр и покупка','Галочка открывает осмотр. Знак $ — не хватает на деталь']]],
+      ['repairs','Ремонт',STATIONS.map(id=>[id+(id==='wheel'?3:2),id,REPAIRS[id].action,
+        needTool(id).name+' · Детали '+money(REPAIRS[id].part)])],
+      ['sell','Продажа',[
+        ['compare1','compare','До и после','Потяни разделитель и сравни салон'],
+        ['tuning2','paint','Тюнинг','Примерь улучшения и проверь выгоду'],
+        ['buyers2','spark','Покупатели','Выбери цену. Можно продать сразу'],
+        ['haggle2','turn','Торг','Останови бегунок в центре. По краям цена упадёт']]]
     ];
-    const k=this.returnTo,g=this.a.g;
-    const idx=k==='service'?6:k==='game'?(inCabin(g)?5:workPhase(g)?4:2):
-      ['home','yard','showroom','inspection','tools'].includes(k)?1:k==='tuning'?7:['deal','buyers','haggle'].includes(k)?8:0;
-    items.unshift(...items.splice(idx,1));
-    this.sheet('help','Как играть',`<div class="lesson">${items.map(([pic,title,text])=>
-      `<div>${icon(pic)}<p><b>${title}</b>${text}</p></div>`).join('')}</div>
-      <p class="note">Продай все десять моделей и собери коллекцию в гараже. К пропущенным лотам можно вернуться позже.</p>`);
+    const order=topic==='cabin'?'body':STATIONS.includes(topic)?'repairs':topic;
+    const current=sections.find(row=>row[0]===order);
+    const focus=order==='body'?'tool'+a.head:topic==='wash'?['car1','foam1','sponge1','rinse1'][g.phase]:
+      topic==='engine'?({drain:'oil1',pour:'pour1',filterOut:'filter2',filterIn:'filter2',tyres:'tyres4',
+        terminals:'battery3',battery:'battery3',plugs:'plugs6',coolant:'coolant5'})[a.bay.job]:
+      STATIONS.includes(topic)?current[2].find(row=>row[1]===topic)[0]:
+      ({tools:'tools',inspection:'inspection',tuning:'tuning2',haggle:'haggle2',compare:'compare1'})[screen];
+    if(focus)current[2].sort((a,b)=>Number(b[0]===focus)-Number(a[0]===focus));
+    const row=([key,pic,title,detail])=>`<button class="lessonStart" data-cmd="lesson" data-topic="${key}">
+      ${typeof pic==='number'?toolPic(pic):STATIONS.includes(pic)?partIcon(pic):icon(pic)}
+      <span><b>${title}</b><small>${detail}</small></span>${icon('play')}</button>`;
+    this.sheet('help','Как играть',`<div class="practice">
+        <button class="openGarage" data-cmd="tutorial">${icon('play')}Обучение с начала${icon('arrow')}</button>
+        <p class="note">Пробные машины. Деньги и прогресс карьеры сохранятся.</p>
+        <button class="link" data-cmd="guideSwitch">${a.coach.enabled?'Отключить обучение':'Включить обучение'}</button>
+      </div>
+      <div class="lessonGroups" role="group" aria-label="Разделы обучения">
+        ${sections.map(([key,title])=>`<button data-cmd="subject" data-subject="${key}"
+          aria-pressed="${order===key}" aria-controls="group-${key}">${title}</button>`).join('')}
+      </div>
+      ${sections.map(([key,title,lessons])=>`<div class="lessonList" id="group-${key}" role="group"
+        aria-label="${title}" ${key===order?'':'hidden'}>${lessons.map(row).join('')}</div>`).join('')}
+      <p class="note">В карьере собери все десять моделей. Пропущенные машины ещё вернутся на рынок.</p>`);
   }
   settings(){
     const supports=this.a.haptics.supported;
@@ -87336,7 +87428,8 @@ class PortraitMenus extends Interface{
       ${group('sensitivity')}${group('quality')}
       <p class="note qualityNote"></p>
       ${group('camera')}
-      <div class="toggles">${toggle('mute',this.a.save.mute?'mute':'sound','Звук')}
+      <div class="toggles">${toggle('guideSwitch','hand','Обучение в игре')}
+        ${toggle('mute',this.a.save.mute?'mute':'sound','Звук')}
         ${toggle('jetBuzz','fan','Вибрация струи',!supports)}
         ${toggle('buzz','vibrate','Вибрация событий',!supports)}</div>
       ${supports?'':'<p class="note">В этом браузере нет вибрации.</p>'}
@@ -87357,7 +87450,7 @@ class PortraitMenus extends Interface{
       if(button.getAttribute('aria-pressed')!==pressed)button.setAttribute('aria-pressed',pressed);
     }
     for(const button of this.card.querySelectorAll('[role=switch]')){
-      const key=button.dataset.cmd,enabled=key==='mute'?!save.mute:save[key];
+      const key=button.dataset.cmd,enabled=key==='guideSwitch'?this.a.coach.enabled:key==='mute'?!save.mute:save[key];
       const checked=String(!button.disabled&&enabled);
       if(button.getAttribute('aria-checked')===checked)continue;
       button.setAttribute('aria-checked',checked);
@@ -87373,6 +87466,21 @@ class PortraitMenus extends Interface{
     if(pane.scrollTop!==top)pane.scrollTop=top;
   }
   command(cmd,button){
+    if(cmd==='subject'){
+      const current=button.getAttribute('aria-controls');
+      for(const b of this.card.querySelectorAll('[data-subject]'))b.setAttribute('aria-pressed',String(b===button));
+      for(const el of this.card.querySelectorAll('.lessonList'))el.hidden=el.id!==current;
+      const pane=this.card.querySelector('.sheetBody');
+      pane.scrollTop=Math.min(pane.scrollTop,button.parentElement.offsetTop);
+      return;
+    }
+    if(cmd==='lesson')return this.a.dealer.navigate(button.dataset.topic,true).catch(e=>this.a.fail(e));
+    if(cmd==='tutorial')return this.a.openLink('tutorial');
+    if(cmd==='guideSwitch'){
+      this.a.coach.enable(!this.a.coach.enabled);
+      if(this.a.screen==='settings')this.refreshChoices();else this.resume();
+      return;
+    }
     if(cmd==='park')return this.a.dealer.desk.park();
     if(cmd==='trial')return this.trial(Number(button.dataset.car));
     if(cmd==='career')return this.a.dealer.career().catch(e=>this.a.fail(e));
@@ -87412,7 +87520,10 @@ class PortraitHUD extends PortraitMenus{
       const on=button.id==='inside';
       button.setAttribute('aria-pressed',String(on===interior));
       button.onclick=()=>{
-        if(this.a.screen==='compare'&&this.a.cabinReel!==on)this.a.showcase(this.a.t,true,on);
+        if(this.a.screen==='compare'&&this.a.cabinReel!==on){
+          if(on)this.a.coach.did('interior');
+          this.a.showcase(this.a.t,true,on);
+        }
       };
     }
   }
@@ -87433,7 +87544,6 @@ class PortraitHUD extends PortraitMenus{
     this.zoomScale(this.a.view.zoom);
     this.layout();
     $('#overall').textContent='Готово';
-    this.guide.innerHTML=icon('hand')+'<span>Зажми где угодно<br>и веди прицел</span>';
     this.guide.hidden=true;
     this.aim(0,this.a.travel.focusY,false);
   }
@@ -87578,18 +87688,6 @@ class PortraitHUD extends PortraitMenus{
     this.mark.style.setProperty('--pulse',reduceMotion?0:(age%1270)/1270);
   }
   direction(){}
-  hints(t){
-    const a=this.a,g=a.g;
-    const available=!a.active&&!a.input.viewHeld&&this.toast.hidden&&this.notice.hidden&&!a.bot;
-    const needs=!a.save.seen&&g.coverage===0&&!g.phase;
-    const guide=available&&needs&&t>a.lastTurn+540;
-    if(this.guide.hidden===guide)this.guide.hidden=!guide;
-    if(!available)return;
-    const pause=t-Math.max(a.lastGain,a.lastTurn,a.lastGuide);
-    if(wiping(a.head)&&!a.hintOnce&&g.coverage<.018&&pause>2280){
-      this.message('Води губкой по пене',2210,'sponge');a.hintOnce=true;a.lastGuide=t;
-    }
-  }
 }
 
 ;
@@ -87658,6 +87756,7 @@ class Controls{
     const r=this.rail.firstElementChild.getBoundingClientRect();
     const fraction=clamp((r.bottom-e.clientY)/r.height);
     this.a.travel.magnify(1+fraction*(ORBIT.maxZoom-1));
+    this.a.coach.did('zoom');
   }
   endZoom(id){
     if(id!==this.zoomId)return;
@@ -87754,7 +87853,8 @@ class Controls{
     const a=this.a;
     if(a.screen==='compare'&&!a.scrub&&e.button===0){
       e.preventDefault();capture(this.area,e.pointerId);
-      a.scrub={id:e.pointerId,seam:clamp((this.pos(e).x+1)*.5)};
+      const seam=clamp((this.pos(e).x+1)*.5);
+      a.scrub={id:e.pointerId,seam,start:seam};
       a.fxUntil.set('compare',Infinity);return;
     }
 
@@ -87807,6 +87907,7 @@ class Controls{
     const dx=m.cx-d.cx,dy=m.cy-d.cy;
     if(!d.moved&&Math.hypot(dx,dy)<ORBIT.drag&&Math.abs(m.dist-d.dist)<5)return;
     d.moved=true;
+    a.coach.did('rotate');
     const v=a.viewing,sensitivity=1/(ORBIT.width*v.zoom);
     const yaw=v.yaw-dx*ORBIT.turn*sensitivity;
     const zoom=d.dist>1&&m.dist?portraitZoom(v.zoom*m.dist/d.dist):v.zoom;
@@ -87898,7 +87999,7 @@ class Controls{
     if(this.washing&&e.target===this.rail&&!a.active){
       const z=a.view.zoom;
       const value=({ArrowUp:z+.05,ArrowRight:z+.05,ArrowDown:z-.05,ArrowLeft:z-.05,Home:1,End:ORBIT.maxZoom})[k];
-      if(value!=null){e.preventDefault();a.travel.magnify(value);return;}
+      if(value!=null){e.preventDefault();a.travel.magnify(value);a.coach.did('zoom');return;}
     }
     if(k==='Space'||k.startsWith('Arrow'))e.preventDefault();
     if(this.awaitRelease!=null||this.zoomId!=null)return;
@@ -88365,6 +88466,7 @@ class Mechanic{
     this.idx=this.work.index;this.done=this.work.done;this.volume=this.work.volume;
     this.job=this.car.service[this.idx];
     this.task=bayTask(this.car,this.work);this.entered=this.started=t;
+    this.a.coach.changeTask(t);
     if(!this.task){
       const a=this.a;
       if(this.extra){
@@ -88387,13 +88489,12 @@ class Mechanic{
     </div>
     <svg class="alignBay" aria-hidden="true" viewBox="0 0 430 560">${task.kind==='meter'?bayMeter(CFG.bay.green):''}
       <g class="guides"></g><circle class="holdRing" r="36" pathLength="1" stroke-dasharray="0 1"></circle>
-      <g class="bayPalm"><use href="#i-hand" width="46" height="46" x="-14" y="-3"/></g>
     </svg>
     <div class="bayBottom">
       <div class="fillAmount" ${task.volume?'':'hidden'}><i></i><b></b></div>
       <div class="bayHint">${icon('hand')}<span>${task.hint}</span></div>
     </div>`;
-    this.meter=$('.needle');this.dial=$('.pressure');this.palm=$('.bayPalm');this.holdRing=$('.holdRing');
+    this.meter=$('.needle');this.dial=$('.pressure');this.holdRing=$('.holdRing');
     this.hint=$('.bayHint span');this.bar=$('.rackBar .on b');this.amount=$('.fillAmount');
     this.guides();this.layout();this.sync(t);a.log('event','service',{car:a.g.num,job:this.job,index:i});
   }
@@ -88431,6 +88532,8 @@ class Mechanic{
     const a=this.a,t=a.t,h=grabPart(this.car,this.work,x,y,t);
     if(!h){this.started=t;this.nudge(t,'Начни с отметки');return false;}
     if(this.task.kind==='buff')h.gain=1.55*a.save.sensitivity;
+    if(this.task.kind==='meter')h.teaching=a.coach.wants('meter');
+    a.coach.hide();
     this.warn='';this.hand=h;h.id=id;this.x=x;this.y=y;this.clickAt=0;this.lastSound=-Infinity;
     a.audio.click();a.buzz(7);this.el.classList.add('engaged');
     this.sync(t);a.log('input','grab',{job:this.job,part:h.index});return true;
@@ -88478,13 +88581,14 @@ class Mechanic{
     if(val==='moving'){this.sync(t);return;}
     this.release();
     if(fitted||end){
+      a.coach.fitted(this);
       this.done=end?(1<<task.from.length)-1:this.work.done;
       a.audio.tight();a.buzz(end?[12,50,18]:12);
       if(fitted)this.guides();
       else{
         const drain=this.job==='drain';
         const ms=drain?CFG.bay.drainMs:this.extra&&val==='complete'?CFG.bay.finishMs:CFG.bay.settleMs;
-        this.closing={at:t,ms,measured:task.kind==='meter'?this.pressure(t-h.at):0};
+        this.closing={at:t,ms,measured:task.kind==='meter'?pressureAt(t-h.at,h.teaching):0};
         if(drain)for(let j=0;j<7;j++)a.audio.fluid(1-j*.076,j*.141);
         if(val==='complete'&&this.extra){
           a.business.car.active=null;
@@ -88511,7 +88615,6 @@ class Mechanic{
       this.release();this.started=this.a.t;this.a.dealer.store();if(this.task.kind==='trace')this.guides();this.sync(this.started);
     }
   }
-  pressure(dt){return clamp(dt/CFG.bay.pumpMs);}
   sync(t){
     const el=this.el,h=this.hand,c=this.closing,task=this.task;
     const p=h?.progress||0;
@@ -88551,15 +88654,6 @@ class Mechanic{
     el.classList.toggle('seated',!!c);
     const count=this.done.toString(2).split('1').length-1;
     this.bar.style.transform='scaleX('+(c?1:clamp((count+fraction)/task.from.length))+')';
-    if(c||h)return;
-    const elapsed=(t-this.started)%CFG.bay.hintMs;
-    const f=reduceMotion?0:smooth(clamp((elapsed-320)/920)),i=this.next;
-    const [x,y]=this.origins()[i],[u,v]=task.to?.[i]||[x,y];
-    let handX=x+(u-x)*f,handY=y+(v-y)*f+(task.kind==='turn'?226*(1-f)*f:0);
-    if(task.kind==='trace')[handX,handY]=sealPoint(task,this.volume+f*Math.min(.25,1-this.volume));
-    if(task.kind==='buff'){handX=215+92*Math.sin(f*6.28);handY=task.area[1]+35*Math.cos(f*6.28);}
-    this.palm.setAttribute('transform',`translate(${handX} ${handY}) rotate(-17)`);
-    this.palm.style.opacity=reduceMotion?.9:Math.min(clamp(elapsed/259),clamp((1940-elapsed)/410));
   }
   tick(t,logic=false){
     if(this.hand)this.advance(t);
@@ -89367,7 +89461,7 @@ class OrderDesk{
     const actions=ready?action('tuning','Тюнинг','paint','secondary')+
       action('buyers','Продать'):action('resumeBase',inService?'В сервис':'К мойке',inService?'service':'water')+
       action('buyers','Продать',canSell?'arrow':'lock','secondary',!canSell);
-    const history=ready?gallery:`<div class="parked"><span>Готовность</span><b>${Math.floor(c.base*100)}%</b></div>`;
+    const history=ready?gallery:`<div class="parked"><span>Мойка и ТО</span><b>${Math.floor(c.base*100)}%</b></div>`;
     const target=Math.round(100*CFG.market.earlySale)+'%';
     return history+title(specLine,l.name,profitCounter(best-spent(c)))+
       `<div class="math"><span>Вложено <b>${money(spent(c))}</b></span><span>Предлагают <b>${money(best)}</b></span></div>
@@ -89591,7 +89685,11 @@ class Dealer{
   async run(cmd){
     if(this.busy)return;
     this.busy=true;
-    try{await this.command(cmd);}catch(e){this.a.fail(e);}finally{this.busy=false;}
+    const from=this.a.screen;
+    try{
+      await this.command(cmd);
+      this.a.coach.action(from,cmd);
+    }catch(e){this.a.fail(e);}finally{this.busy=false;}
   }
   store(){
     const a=this.a;
@@ -89621,6 +89719,7 @@ class Dealer{
   async career(clear=true){
     const a=this.a;
     if(clear&&location.hash)this.clearLink();
+    a.coach.endTrial();
     a.demo=null;
     const b=a.business;
     this.selected=0;
@@ -89633,11 +89732,18 @@ class Dealer{
     try{history.replaceState(null,'',location.pathname+location.search);}catch{}
   }
   deepLink(key){
+    if(/^tool\d+$/.test(key)&&toolExamples.has(Number(key.slice(4))))return true;
+    if(key==='tutorial'||/^(foam|sponge|rinse)\d*$/.test(key))return true;
     if(/^(tools|yard|inspection|jobs|air|wheel|brake|fog|lamp|chrome|chip|glass|belt|radiator)\d*$/.test(key))return true;
     return /^(market|showroom|tuning|buyers|deal|haggle|receipt|final|compare|win|service|oil|cabin|repair|dent|battery|filter|plugs|coolant|tyres|pour|car)\d*$/.test(key);
   }
-  async navigate(key){
+  async navigate(key,practice=false){
     const a=this.a;
+    if(key==='tutorial'){
+      a.input?.releaseAll();a.checkpoint();a.coach.beginTrial(true);
+      a.demo=newBusiness();this.selected=0;this.desk.doneAt=null;
+      return a.enter(1,true,'home');
+    }
     if(key==='unlock'){a.unlock(true);a.ui.menu(true);return;}
     if(key==='garage'){a.ui.menu(true);return;}
     if(key==='menu'){a.ui.menu();return;}
@@ -89649,15 +89755,19 @@ class Dealer{
     if(key==='game'&&a.screen==='menu'){a.ui.resume();return;}
     const match=/^([a-z]+)(\d*)$/.exec(key);
     const stage=match?.[1]||'work';
+    if(stage==='tool'){
+      const tool=Number(match[2]),car=toolExamples.get(tool);
+      return car?this.tryCar(car,'repair',practice,tool):this.career();
+    }
     const n=Number(match?.[2]||({market:1,dent:2,battery:3,filter:2,plugs:6,coolant:5,tyres:4})[stage]||1);
     if(stage==='level'&&!a.unlocked(n)){a.ui.menu(true);return false;}
-    if(this.deepLink(key)||['game','level'].includes(stage))return this.tryCar(n,stage);
+    if(this.deepLink(key)||['game','level'].includes(stage))return this.tryCar(n,stage,practice);
     if(!a.g)await this.career(false);
   }
-  async tryCar(n=1,key='work'){
+  async tryCar(n=1,key='work',practice=false,tool=0){
     const a=this.a;n=Number(n);if(!model(n))return a.g?false:this.career();
     if(key==='tools'||key==='inspection'){
-      if(!await this.tryCar(1,'market'))return false;
+      if(!await this.tryCar(1,'market',practice))return false;
       if(key==='tools')return this.desk.openTools('market');
       // This shortcut demonstrates a repairable lamp in the trial save.
       const {line,level}=needTool('lamp');
@@ -89665,7 +89775,7 @@ class Dealer{
       return this.desk.handle('inspect-0-lamp');
     }
     if(key==='jobs'||STATIONS.includes(key)){
-      await this.tryCar(n,'showroom');
+      if(!await this.tryCar(n,'showroom',practice))return false;
       const b=a.business;
       b.tools=RACK.map(r=>r.items.length);
       if(key==='jobs'){this.show('showroom');return;}
@@ -89674,10 +89784,12 @@ class Dealer{
       return false;
     }
     a.input?.releaseAll();a.checkpoint();
+    a.coach.beginTrial(practice);
     const b=a.demo=newBusiness();
     this.selected=0;this.desk.doneAt=null;
     const l=model(n);
-    const stage=({game:'work',level:'work',car:'work',dent:'repair',win:'showroom',oil:'service',
+    const pass=({foam:1,sponge:2,rinse:3})[key]||0;
+    const stage=pass?'work':({game:'work',level:'work',car:'work',dent:'repair',win:'showroom',oil:'service',
       filter:'service',plugs:'service',coolant:'service',tyres:'service',battery:'service',pour:'service'})[key]||key;
     b.car=lotCar({n,price:n===1?0:l.price,parts:l.partsCost,faults:faultsFor(n,n===1?0:n<=3?1:n-1)});
     b.cash=n===1?CFG.market.float-l.partsCost:Math.round(l.value*.56);
@@ -89699,7 +89811,7 @@ class Dealer{
     }
     const scene=stage==='compare'?'showroom':stage==='yard'?'work':stage;
     if(!['work','cabin','repair','service',...DEAL_SCREENS].includes(scene))return this.career();
-    const loaded=await a.enter(stage==='market'?b.lots[0].n:n,true,scene);
+    const loaded=await a.enter(stage==='market'?b.lots[0].n:n,true,scene,tool||pass);
     if(loaded&&stage==='compare')a.showcase();
     if(loaded&&stage==='yard')this.desk.park();
     return loaded;
@@ -89756,8 +89868,9 @@ class Dealer{
       a.cine.yaw=a.winYaw+Math.max(0,t-a.winClock)*CFG.market.turnRate;
     }
     if(a.screen==='haggle'){
-      const f=needle(t-this.offerAt);
+      const f=needle(t-this.offerAt,this.slowBid);
       $('#needle').style.left=(100*f).toFixed(2)+'%';
+      a.coach.bid(t,f);
     }
     if(a.screen==='receipt'&&this.awardAt!=null){
       const f=reduceMotion?1:clamp((t-this.awardAt)/CFG.market.payMs);
@@ -89826,9 +89939,10 @@ class Dealer{
     const plate=`<div class="lotName">${l.rare?'<i>Редкая</i>':''}${l.name} <span>’${String(l.year).slice(-2)}</span></div>`;
     const gallery=`<div class="gallery">${action('compare','До и после','compare','replay')}${iconButton('photo','camera','Осмотреть машину')}</div>`;
     if(scene==='home'){
-      prompt='<div class="ribbon">Моя первая машина</div>';
+      const first=a.coach.first;
+      prompt=first?a.coach.banner():'<div class="ribbon">Моя первая машина</div>';
       html=title(specLine,'Фургон «Коа»',counter(money(l.value),'После мойки и ТО','value'))+
-        desk.rail(c)+`<div class="math"><span>Твой фургон <b>Бесплатно</b></span><span>Расходники <b>${money(l.partsCost)}</b></span></div>`+
+        (first?a.coach.route():desk.rail(c))+`<div class="math"><span>Твой фургон <b>Бесплатно</b></span><span>Расходники <b>${money(l.partsCost)}</b></span></div>`+
         action('buy','Начать мойку за '+money(l.partsCost));
     }else if(scene==='market'){
       flags=0;prompt='<div class="ribbon">Авторынок</div>';
@@ -89882,13 +89996,15 @@ class Dealer{
           <div class="sideBy">${back('buyers')}${action('haggle','Торг','','secondary')}${action('sell','Продать','check')}</div>`;
       }else{
         this.offerAt=a.t;
+        this.slowBid=a.coach.wants('haggle');
         const {good,perfect}=CFG.market;
-        html+=`<p>Нажми в золотой зоне, чтобы получить лучшую цену. Сделка закроется сразу.</p>
+        html+=`<p class="bidTip">${this.slowBid?'В центре бегунок замедлится. Нажми «Продать сейчас» в золотой зоне.':'Нажми в золотой зоне, чтобы получить лучшую цену. Сделка закроется сразу.'}</p>
          <div class="haggle"><div id="bar"><i style="width:${good*200}%"></i><b style="width:${perfect*200}%"></b><em id="needle"></em></div>
          <div>${[0,.36,.5,.64,1].map(f=>'<span>'+delta(negotiate(c,offer.i,f))+'</span>').join('')}</div></div>`+action('strike','Продать сейчас','check');
       }
     }else if(scene==='receipt'){
-      const r=b.history[0];prompt='<div class="ribbon sold">'+icon('check')+' Продано</div>';
+      const r=b.history[0];
+      prompt='<div class="ribbon sold">'+icon('check')+(r.sale===1&&a.coach.enabled?' Первая продажа!':' Продано')+'</div>';
       const work=r.fixed?.length?' · ремонт '+r.fixed.length+'/3':'';
       const shots=r.base<1?`<div class="gallery">${iconButton('photo','camera','Осмотреть машину')}</div>`:gallery;
       html=shots+title('Сделка №'+r.sale+' · '+BUYERS[r.i].name+work,l.name,profitCounter(r.gain,'Чистая прибыль'))+
@@ -89916,10 +90032,14 @@ class Dealer{
     const a=this.a,b=a.business,c=b.car,s=a.screen;
     const i=Number(cmd.slice(-1));
     a.log('input',cmd);
+    if(cmd==='skipIntro'&&s==='home'){
+      a.coach.enable(false);
+      this.show('home');return;
+    }
     if(cmd==='garage')return a.ui.menu(true);
     if(cmd==='menu')return a.ui.menu();
     if(cmd==='career')return this.career();
-    if(cmd==='photo')return a.photo();
+    if(cmd==='photo')return a.photo(true);
     if(cmd==='compare'){
       a.compareBack=s;
       a.cine.zoom=1;
@@ -89958,7 +90078,7 @@ class Dealer{
       this.customer=i;this.show('buyers');return;
     }
     if((cmd==='sell'&&s==='deal')||(cmd==='strike'&&s==='haggle')){
-      const result=sellCar(b,this.customer,cmd==='sell'?null:needle(a.t-this.offerAt));
+      const result=sellCar(b,this.customer,cmd==='sell'?null:needle(a.t-this.offerAt,this.slowBid));
       if(!result)return;
       if(!a.demo)delete a.save.checkpoints[result.n];
       this.store();this.awardAt=a.t;
@@ -89989,6 +90109,618 @@ class Dealer{
       a.s.effects.drops.twinkle(now+i*15,V3(p.x,p.y,p.z),3);
     }
     a.fx('sparkle',1360);
+  }
+}
+
+;
+// src/cue.js
+'use strict';
+// A non-interactive layer in frame CSS pixels. Measure on entry / resize
+// only. The animated touch follows the same coordinates as the real player.
+class CueView{
+  constructor(a){
+    this.a=a;this.root=$('#coach');
+    this.focus=$('.cueFocus');this.finger=$('.cueFinger');
+    this.ink=$('.cueInk');this.note=$('.cueNote');
+    this.track=[...this.ink.children];
+    this.at=0;this.key=this.kind=null;
+  }
+  state(){
+    return {cue:this.key,kind:this.kind,
+      box:this.key&&this.spec?.box?{...this.spec.box}:null,
+      path:this.key&&this.spec?.path?this.spec.path.map(p=>[...p]):null};
+  }
+  invalidate(){
+    if(this.key)this.layoutDirty=true;
+  }
+  hide(immediate=false){
+    if(this.key){
+      this.a.log('fx.end','coach',this.key);
+      this.key=this.kind=null;
+      this.root.classList.add('leaving');
+      this.a.ui.frame.removeAttribute('data-teach');
+      this.left=this.a.t;
+    }
+    if(immediate&&!this.root.hidden)this.root.hidden=true;
+  }
+  retire(t){
+    if(!this.root.hidden&&!this.key&&t-this.left>175)this.root.hidden=true;
+  }
+  draw(key,t,make){
+    if(this.key!==key||this.layoutDirty){
+      const same=this.key===key;
+      if(!same)this.hide(true);
+      this.layoutDirty=false;
+      const frame=this.a.ui.frame.getBoundingClientRect();
+      this.r=frame;this.W=frame.width;this.H=frame.height;
+      if(!frame.width||!frame.height)return this.hide(true);
+      const spec=make();
+      if(!spec)return this.hide(true);
+      this.key=key;this.kind=spec.kind;this.spec=spec;
+      if(!same){
+        this.at=t;
+        this.a.log('fx.start','coach',key);
+      }
+      this.layout(spec);
+    }
+    if(this.spec.path?.length)this.animate(t);
+  }
+  world(p){return [(1+p.x)*.5*this.W,(1-p.y)*.5*this.H];}
+  rect(el,pad=0){
+    const r=el.getBoundingClientRect();
+    // Sample the final position even during the short CSS entry animation.
+    const dock=el.closest('.dock');
+    const shift=dock?this.r.bottom-dock.getBoundingClientRect().bottom:0;
+    return {x:r.left-this.r.left-pad,y:r.top-this.r.top+shift-pad,w:r.width+2*pad,h:r.height+2*pad,r:15};
+  }
+  button(selector,title,detail,pic,opt={}){
+    const el=$(selector);
+    if(!el||el.disabled||!el.getClientRects().length)return null;
+    const box=this.rect(el,4),target=opt.pick?$(opt.pick):el;
+    if(!target||target.disabled)return null;
+    const b=this.rect(target),small=b.w<this.W*.42;
+    const x=b.x+b.w*(opt.fingerX??(small?.92:b.w>this.W*.61?.915:.8));
+    const y=b.y+Math.min(b.h*(opt.fingerY??(small?.84:.56)),Math.max(14,this.H-b.y-50));
+    const path=opt.point===false?null:[[x,y]];
+    return {box,title,detail,pic,path,kind:opt.gentle?'home':'choice'};
+  }
+  notice(key,t,title,detail,pic){
+    this.draw(key,t,()=>({kind:'notice',title,detail,pic}));
+  }
+  zoom(){
+    const b=this.rect($('#magnify'),0);
+    const p=this.rect($('#magnify b'));
+    const x=b.x+b.w/2,y=p.y+p.h/2;
+    return {box:{...b,r:b.w/2},title:'Ближе или дальше',detail:'Веди ползунок вверх и вниз',pic:'zoom',
+      kind:'choice',path:[[x,y],[x,b.y+28],[x,b.y+b.h-26]]};
+  }
+  wipe(){
+    const y=this.H*.674;
+    return {kind:'wipe',path:[[this.W*.8,y],[this.W*.2,y]]};
+  }
+  orbit(){
+    const y=this.H*.54;
+    return {kind:'orbit',path:[[this.W*.25,y],[this.W*.75,y]],
+      title:'Потяни, чтобы повернуть',detail:'Два пальца — зум. Коснись для выхода',pic:'camera'};
+  }
+  bargain(){
+    const el=$('.haggle'),b=this.rect(el,7),go=this.rect($('[data-do="strike"]'));
+    return {kind:'bid',box:{...b,h:go.y+go.h-b.y+5},path:[[go.x+go.w*.87,go.y+go.h*.49]]};
+  }
+  stroke(raw,title,detail,pic,{pad=38,hold=false,kind='stroke'}={}){
+    const W=this.W,H=this.H;
+    const path=raw.map(([x,y])=>[clamp(x,10,W-10),clamp(y,14,H-20)]);
+    const xs=path.map(p=>p[0]),ys=path.map(p=>p[1]);
+    const l=Math.min(...xs)-pad,r=Math.max(...xs)+pad,top=Math.min(...ys)-pad,base=Math.max(...ys)+pad;
+    const box={x:l,y:top,w:r-l,h:base-top,r:pad};
+    return {path,title,detail,pic,hold,box,kind};
+  }
+  // The thumb is a relative controller. Project the intended contact path,
+  // then undo the player's gain to show the actual stroke on the glass.
+  brush(map,q,title,detail,pic){
+    const a=this.a,id=a.head,c={u:.5,v:.5},p=a.input.brush||c;
+    const tyre=id===20||id===21,circular=[5,7,8,25].includes(id),seat=id>=22;
+    const center=map(c),points=[p],gain=a.travel.gain;
+    if(tyre||circular){
+      const start=Math.atan2(p.u-.5,.5-p.v),rx=tyre?.35:seat?.285:.235,ry=tyre?.35:.258;
+      for(let i=0;i<=24;i++){
+        const f=start+TAU*i/24;
+        points.push({u:.5+rx*Math.sin(f),v:.5-ry*Math.cos(f)});
+      }
+    }else{
+      const x=id===11?q.u:.5,y=seat||id===11?clamp(q.v,.29,.71):.5;
+      const w=id===11?.16:seat?.37:.311,h=id===11?0:id===10?.123:.19;
+      const left=clamp(x-w),right=clamp(x+w);
+      points.push({u:left,v:y-h},{u:right,v:y-h});
+      if(h)points.push({u:right,v:y+h},{u:left,v:y+h});
+    }
+    const path=points.map(pos=>map(pos).map((value,k)=>center[k]+(value-center[k])/gain));
+    return this.stroke(path,title,detail,pic,{pad:tyre?this.W*.16:Math.min(this.W*.18,71)});
+  }
+  sweep(center,mode,title,detail,pic,kind='stroke'){
+    const W=this.W,H=this.H;
+    const arc=mode==='circle',rub=mode==='rub';
+    const width=W*(rub?.12:arc?.195:.284),height=arc?width*.62:Math.min(W*.115,H*.065);
+    const x=clamp(center[0],width+8,W-width-8),y=clamp(center[1],height+12,H-height-26);
+    const path=arc?Array.from({length:25},(_,i)=>[x+width*Math.sin(TAU*i/24),y-height*Math.cos(TAU*i/24)]):
+      rub?[[x-width,y+12],[x+width,y-12],[x-width,y+12],[x+width,y-12]]:
+      mode==='down'?[[x-width*.7,y-height],[x-width*.7,y+height],[x+width*.7,y+height],[x+width*.7,y-height]]:
+      [[x-width,y-height*.8],[x+width,y-height*.8],[x+width,y+height*.8],[x-width,y+height*.8]];
+    return this.stroke(path,title,detail,pic,{pad:Math.min(W*.158,64),kind});
+  }
+  bay(b,locate=false){
+    const task=b.task,i=b.next,from=b.origins()[i];
+    if(!from||i<0)return null;
+    const s=b.scene,k=this.W/s.width;
+    const pos=([x,y])=>[(x-s.cam.left)*k,(y+s.cam.top)*k];
+    const start=pos(from);
+    if(task.kind==='buff'){
+      const spec=this.sweep(pos(task.area),'circle',null,null,null,'bay');
+      if(locate)spec.box=null;
+      return spec;
+    }
+    let points=[start];
+    if(task.kind==='trace'){
+      const d=Math.min(1-b.volume,.31);
+      points=Array.from({length:22},(_,j)=>pos(sealPoint(task,b.volume+d*j/21)));
+    }else if(task.kind==='turn'){
+      const [x,y]=from,[u,v]=task.to[i];
+      points=Array.from({length:17},(_,j)=>{
+        const f=j/16;
+        return pos([x+f*(u-x),y+f*(v-y)+226*f*(1-f)]);
+      });
+    }else if(task.to)points.push(pos(task.to[i]));
+    const hold=task.kind==='press'||task.kind==='meter'||task.kind==='pour';
+    const spec=this.stroke(points,null,null,null,{pad:Math.max(42,64*k),hold,kind:'bay'});
+    if(task.kind==='meter')spec.box={x:this.W/2-125*k,y:start[1]-317*k,w:250*k,h:379*k,r:114*k};
+    if(locate)spec.box=null;
+    return spec;
+  }
+  layout(spec){
+    const {pic,title,detail,box,path,kind,hold}=spec;
+    const W=this.W,H=this.H,root=this.root;
+    root.dataset.kind=kind;root.dataset.lesson=this.key;
+    root.classList.remove('leaving');
+    this.a.ui.frame.dataset.teach=kind;
+    root.hidden=false;
+    this.focus.hidden=!box;
+    if(box){
+      Object.assign(this.focus.style,{left:box.x+'px',top:box.y+'px',width:box.w+'px',
+        height:box.h+'px',borderRadius:box.r+'px'});
+    }
+    const showPath=path?.length>1&&(kind!=='bay'||['buff','trace'].includes(this.a.bay.task?.kind));
+    this.ink.style.display=showPath?'':'none';
+    if(showPath){
+      const d='M'+path.map(p=>p.map(Math.round).join(' ')).join(' L');
+      for(const line of this.track)line.setAttribute('d',d);
+    }
+    this.finger.hidden=!path?.length;
+    if(path?.length){
+      this.finger.classList.toggle('hold',!!hold);
+      this.finger.classList.toggle('mirror',Math.max(...path.map(p=>p[0]))>W-45);
+      this.lengths=[0];
+      for(let j=1;j<path.length;j++){
+        const [u,v]=path[j-1],[x,y]=path[j];
+        this.lengths.push(this.lengths[j-1]+Math.hypot(u-x,v-y));
+      }
+    }
+    this.note.hidden=!title;
+    if(title){
+      const el=this.note;
+      el.children[0].innerHTML=pic[0]==='<'?pic:icon(pic);
+      el.querySelector('strong').textContent=title;
+      el.querySelector('span').textContent=detail;
+      el.classList.remove('tipUp','tipDown');
+      const w=el.offsetWidth,h=el.offsetHeight;
+      let x=(W-w)*.5,y=H*.799-h*.5;
+      if(box){
+        const bottom=box.y+box.h,mid=box.x+box.w*.5;
+        const dock=kind==='choice'?this.a.dealer.el.querySelector('.dock'):null;
+        if(dock&&!this.a.dealer.el.hidden){
+          // A purchase suggestion must not cover an adjoining action,
+          // the cost breakdown or an alternative buyer on a short screen.
+          const panelTop=this.rect(dock).y,head=this.rect($('.cashBar'));
+          y=Math.max(head.y+head.h+6,panelTop-h-14);
+        }else if(kind==='choice'){
+          x=clamp(mid-w*.5,12,W-w-12);
+          const above=box.y>h+70;
+          y=above?box.y-h-16:bottom+16;
+          el.style.setProperty('--pin',clamp(mid-x,20,w-20)+'px');
+          el.classList.add(above?'tipDown':'tipUp');
+        }else{
+          const low=bottom+22,high=box.y-h-22;
+          const limit=workPhase(this.a.g)?this.rect($('#benchTools')).y-8:
+            this.a.g.phase===3?this.rect($('#turbo')).y-10:H-25;
+          y=low+h>limit&&high>71?high:Math.min(Math.max(low,y),limit-h);
+        }
+      }
+      el.style.left=Math.round(x)+'px';el.style.top=Math.round(clamp(y,12,H-h-12))+'px';
+    }
+  }
+  animate(t){
+    const {cycleMs,gestureMs}=CFG.tutorial;
+    const {path,hold,kind}=this.spec;
+    const pulse=(t-this.at)%cycleMs;
+    const tap=path.length===1;
+    const f=reduceMotion?0:smooth(clamp((pulse-210)/gestureMs));
+    const dist=this.lengths.at(-1)*f;
+    let [x,y]=path[0];
+    if(!tap){
+      let j=1;
+      while(j+1<path.length&&this.lengths[j]<dist)j++;
+      const part=(dist-this.lengths[j-1])/Math.max(.001,this.lengths[j]-this.lengths[j-1]);
+      x=mixAt(path[j-1][0],path[j][0],part);
+      y=mixAt(path[j-1][1],path[j][1],part);
+    }
+    const p=tap&&!hold?pulse%(cycleMs*.5):pulse;
+    const progress=reduceMotion?0:clamp(p/160)*clamp(((tap&&!hold?845:1930)-p)/203);
+    const scale=1-.12*progress;
+    this.finger.style.transform='translate3d('+x.toFixed(1)+'px,'+y.toFixed(1)+'px,0) scale('+scale.toFixed(3)+')';
+    this.finger.style.opacity=reduceMotion||tap?'1':String(.2+.8*Math.min(clamp((cycleMs-pulse)/360),clamp(.53+pulse/180)));
+    // A pressure ring grows only during a hold. Timing still comes from the
+    // real pressure needle in the bay, never from a looping CSS keyframe.
+    if(hold)this.finger.style.setProperty('--hold',reduceMotion?'.7':clamp((pulse-(tap?160:1200))/(tap?1120:570)));
+    if(kind==='bid')this.finger.classList.toggle('strike',!!this.a.coach.bidBand);
+  }
+}
+
+;
+// src/coach.js
+'use strict';
+const washLesson=[
+  ['Веди струю по грязи','Зажми экран в любом месте'],
+  ['Покрой кузов пеной','Веди струю полосами'],
+  ['Разотри пену','Двигай губку туда-сюда'],
+  ['Смой всю пену','Пройдись водой сверху вниз']
+];
+const bodyLesson={
+  5:['Зачисти повреждения','Води машинкой по царапинам'],
+  6:['Закрась участок','Веди распылитель полосами'],
+  7:['Отполируй стекло','Води кругами по царапинам'],
+  8:['Верни блеск','Разотри состав салфеткой'],
+  9:['Затяни винты','Удерживай палец на каждом'],
+  10:['Выровняй поверхность','Веди шпатель по всей детали'],
+  11:['Вытесни воздух','Прокати валик по пузырькам'],
+  12:['Сними плёнку','Тяни за край вправо и держи'],
+  13:['Выправь вмятину','Потяни вниз и удерживай'],
+  14:['Нанеси гель','Покрой всё стекло'],
+  15:['Удали старый слой','Веди скребок по стеклу'],
+  16:['Совмести наклейку','Перетащи её вверх на контур'],
+  17:['Сотри битум','Потри каждое пятно'],
+  18:['Нанеси воск','Прижми аппликатор к метке'],
+  19:['Сгони воду','Веди от каждой метки вниз'],
+  20:['Очисти шину','Обведи щёткой весь круг'],
+  21:['Нанеси чернитель','Пройдись по окружности'],
+  22:['Собери мусор','Коснись каждого предмета'],
+  23:['Убери крошки','Веди насадку от любой точки'],
+  24:['Отмой обивку','Медленно веди щёткой по пятнам'],
+  25:['Убери разводы','Протри стекло круговыми движениями'],
+  26:['Вычисти пол','Веди щёткой по следам']
+};
+// Every body and interior tool in this edition has a playable example.
+// Choose its first real car, preserving the normal follow-up operations.
+const toolExamples=new Map();
+for(const [i,spec] of LEVELS.entries()){
+  for(const id of workToolsFor(spec,CFG.portraitPace)){
+    if(!toolExamples.has(id))toolExamples.set(id,i+1);
+  }
+}
+class GarageCoach{
+  constructor(a){
+    this.a=a;this.view=new CueView(a);
+    this.clear();
+    // Never own a pointer. The native button, slider or 3D surface gets
+    // the very same down event that dismisses the demonstration.
+    document.addEventListener('pointerdown',()=>{
+      this.hide();this.rest=this.a.t;
+    },{capture:true,passive:true});
+    document.fonts?.addEventListener('loadingdone',()=>{
+      if(DEAL_SCREENS.includes(a.screen))a.dealer.layout();
+      this.invalidate();
+    });
+  }
+  clear(){
+    this.view.hide(true);this.trial=null;this.practice=false;
+    this.dirty=false;this.tip=null;this.shown=new Set();
+    this.rest=this.since=0;this.success=null;this.aim=null;this.moved=false;
+  }
+  beginTrial(full){
+    this.flush();this.clear();
+    this.trial=newIntro(full||this.a.save.intro.enabled);
+    this.practice=full;
+  }
+  endTrial(){
+    if(this.trial)this.clear();
+  }
+  get data(){return this.trial||this.a.save.intro;}
+  get enabled(){return this.data.enabled;}
+  get first(){return this.wants('start')&&this.a.business.status==='home';}
+  wants(id){return this.enabled&&!this.data.done[id];}
+  state(){
+    return {enabled:this.enabled,practice:this.practice,done:Object.keys(this.data.done),
+      slow:!!(this.a.screen==='haggle'&&this.a.dealer.slowBid||this.a.screen==='service'&&this.a.bay.hand?.teaching),
+      ...this.view.state()};
+  }
+  enable(on){
+    this.data.enabled=!!on;
+    this.hide(true);this.shown.clear();this.tip=null;
+    if(!this.trial)persist(this.a.save);
+    this.a.log('event',on?'tutorial-on':'tutorial-off');
+  }
+  did(id){
+    if(!this.wants(id))return;
+    this.data.done[id]=1;
+    if(!this.trial)this.dirty=true;
+    this.a.log('event','tutorial-action',id);
+    if(this.view.key===id)this.hide();
+  }
+  flush(){
+    if(this.dirty){this.dirty=false;persist(this.a.save);}
+  }
+  invalidate(){this.view.invalidate();}
+  hide(now=false){this.view.hide(now);}
+  enter(screen){
+    this.hide(true);
+    this.since=this.a.t;this.rest=-Infinity;
+    this.tip=null;this.bidBand=null;
+    this.a.ui.frame.classList.remove('introGrip');
+    if(screen==='game')this.stageUI();
+    if(screen==='yard')this.did('garage');
+    if(screen==='receipt')this.did('deal');
+    if(screen==='menu'||screen==='load')this.flush();
+  }
+  banner(){
+    return `<div class="ribbon firstSale"><span class="race"></span>Первая продажа</div>
+      <button class="skipIntro" data-do="skipIntro">Без обучения${icon('arrow')}</button>`;
+  }
+  route(){
+    const chip=(name,id)=>`<span>${icon(id)}${name}</span>`;
+    return `<div class="introRoute" aria-label="План первой продажи">
+      ${chip('Мойка','water')}${icon('arrow')}${chip('Сервис','service')}${icon('arrow')}${chip('Продажа','spark')}</div>`;
+  }
+  action(from,cmd){
+    const a=this.a,s=a.screen;
+    if(!this.enabled||cmd==='career')return;
+    if((cmd==='buy'||cmd==='buyRepair')&&['game','service'].includes(s)){
+      this.did('start');
+      if(a.business.sold){this.did('market');this.did('buy');}
+      if(cmd==='buyRepair'){this.did('inspect');this.did('bundle');this.did('parts');}
+    }else if(cmd.startsWith('inspect-')&&s==='inspection'){
+      this.did('inspect');
+      if(!a.business.car)this.did('inspectlot');
+    }else if(cmd==='startRepair'&&s==='service')this.did('parts');
+    else if(cmd==='tools'&&s==='tools')this.did('tools');
+    else if(cmd.startsWith('upgrade-')&&s==='tools'&&a.dealer.desk.purchasedLine!=null)this.did('equipment');
+    else if(/^lot[01]$/.test(cmd)&&s==='market'){this.did('market');this.tip=null;}
+    else if(cmd==='tuning'&&s==='tuning')this.did('tune');
+    else if(/^mod[012]$/.test(cmd)&&s==='tuning')this.did('mods');
+    else if(cmd==='apply'&&s==='tuning'){this.did('mods');this.did('apply');}
+    else if(cmd==='buyers'&&s==='buyers')this.did('sell');
+    else if(cmd.startsWith('client')&&s==='buyers')this.did('offers');
+    else if(cmd==='deal'&&s==='deal')this.did('offers');
+    else if(from==='haggle'&&cmd==='strike'&&s==='receipt')this.did('haggle');
+    else if(from==='receipt'&&cmd==='next')this.did('receipt');
+    else if(cmd==='garage'&&s==='menu')this.did('collection');
+    this.flush();
+  }
+  stageUI(){
+    const a=this.a,g=a.g;
+    // Keep an unpractised first thumb away from the garage shortcut until
+    // the jet responds. All controls remain reachable from the pause sheet.
+    a.ui.frame.classList.toggle('introGrip',!g.phase&&this.wants('wash0')&&!a.business.sold&&(!a.demo||this.practice));
+  }
+  contact(){
+    this.hide();
+    if(!this.a.g.phase&&this.a.g.guide?.index>0)this.did('turn');
+    this.aim={...this.a.pointer};this.moved=false;
+  }
+  completeStage(i){
+    const a=this.a;
+    this.did(i<4?'wash'+i:'tool'+a.g.plan[i].tool);
+    this.since=this.rest=a.t;this.aim=null;
+    this.hide(true);this.stageUI();
+  }
+  changeTask(t){
+    this.since=t;this.rest=-Infinity;this.hide(true);
+  }
+  fitted(bay){
+    this.did('job-'+bay.job.toLowerCase());
+    if(bay.task.kind==='meter')this.did('meter');
+    this.hide();
+  }
+  // The negotiation is one uninterrupted interaction. Freezing the chosen
+  // speed for this attempt avoids a jump when the player opens settings.
+  bid(t,f){
+    const d=this.a.dealer;
+    if(!d.slowBid||!this.enabled)return;
+    const inside=Math.abs(f-.5)<=CFG.market.perfect;
+    if(this.bidBand===inside)return;
+    this.bidBand=inside;
+    const bar=$('#bar'),strike=d.el.querySelector('[data-do="strike"]');
+    bar.classList.toggle('inZone',inside);
+    strike.classList.toggle('inZone',inside);
+    if(inside&&t-d.offerAt>100)this.a.buzz(8);
+  }
+  tick(t){
+    const a=this.a;
+    this.view.retire(t);
+    if(this.dirty&&!a.active&&!a.bay.hand)this.flush();
+    if(!this.enabled||a.bot||a.lost||a.hidden||a.blocked||!a.g)return this.hide(true);
+    if(a.screen==='game')return this.play(t);
+    if(a.screen==='service')return this.service(t);
+    if(a.screen==='photo')return this.photo(t);
+    if(a.screen==='compare')return this.compare(t);
+    if(DEAL_SCREENS.includes(a.screen))return this.deal(t);
+    this.hide(true);
+  }
+  play(t){
+    const a=this.a,g=a.g,i=a.input,w=workPhase(g),id=w?'tool'+a.head:'wash'+g.phase;
+    if(g.won||a.travel.glide||i.awaitRelease!=null||i.zoomId!=null||i.viewHeld||w&&!a.shop.ready(t)){
+      this.rest=t;return this.hide(true);
+    }
+    if(this.wants(id)){
+      const sample=a.pointer,cfg=CFG.tutorial;
+      if(this.aim&&Math.hypot(sample.x-this.aim.x,(sample.y-this.aim.y)/a.s.cam.aspect)>2*cfg.travel)this.moved=true;
+      const learned=w?g.coverage>=cfg.coverage:zoneProgress(g)>=cfg.coverage&&(g.phase>0||this.moved||g.guide.index>0);
+      if(learned){
+        this.did(id);this.stageUI();
+        if(id==='wash0'&&g.guide.index===0&&zoneProgress(g)<.75){
+          this.success=t;this.a.audio.blip(570,825,.075,.09);
+        }
+      }
+    }
+    if(a.active)this.rest=t;
+    if(!a.ui.notice.hidden||!a.ui.toast.hidden)return this.hide(true);
+    if(!w&&!g.phase&&this.success!=null&&t-this.success<1430){
+      return this.view.notice('response',t,'Так держать!','Отмой эту сторону целиком','check');
+    }
+    if(a.active){
+      if(this.wants('wash0')&&!g.phase&&t-a.startAt>900&&!this.moved)
+        return this.view.notice('move',t,'Веди пальцем','Прицел двигается вместе с ним','hand');
+      return this.hide();
+    }
+    const age=t-this.since,idle=t-Math.max(this.rest,a.lastGain);
+    if(age<CFG.tutorial.arriveMs||t-this.rest<CFG.tutorial.retryMs)return this.hide();
+    if(this.wants(id))return this.view.draw(id,t,()=>w?this.workStep():this.jetStep());
+    if(w)return this.hide();
+    const zone=g.guide.index;
+    if(!g.phase&&zone&&this.wants('turn')){
+      return this.view.draw('turn',t,()=>this.jetStep(true));
+    }
+    if(idle<CFG.tutorial.idleMs)return this.hide();
+    if(!g.phase&&zone>0&&this.wants('zoom'))return this.suggest('zoom',t,()=>this.view.zoom());
+    if(g.phase===3&&this.wants('turbo'))return this.suggest('turbo',t,()=>this.view.button('#turbo','Турбо для точной работы','Узкая вращающаяся струя','power'));
+    if(g.phase===1&&this.wants('garage')&&canOffer(a.business))
+      return this.suggest('garage',t,()=>this.view.button('#toYard','В гараж можно в любой момент','Там ремонт и досрочная продажа','garage'));
+    this.hide();
+  }
+  suggest(id,t,make){
+    if(this.view.key===id&&t-this.view.at>=CFG.tutorial.suggestMs||this.shown.has(id)&&this.view.key!==id)return this.hide();
+    this.shown.add(id);this.view.draw(id,t,make);
+  }
+  service(t){
+    const a=this.a,b=a.bay,task=b.task;
+    if(!task||b.closing||b.hand||b.warn||a.input.viewHeld||t-this.since<CFG.tutorial.arriveMs)
+      return this.hide();
+    const id=task.kind==='meter'?'meter':'job-'+b.job.toLowerCase();
+    if(t-this.rest<CFG.tutorial.retryMs)return this.hide();
+    if(this.wants(id))return this.view.draw(id,t,()=>this.view.bay(b));
+    // Repeated fasteners still need a locator if the player stalls. Use
+    // the same glove, without darkening the scene or replaying the lesson.
+    if(t-Math.max(b.started,this.since)<CFG.bay.hintMs)return this.hide();
+    this.view.draw('locate',t,()=>this.view.bay(b,true));
+  }
+  photo(t){
+    const a=this.a,age=t-this.since;
+    if(!a.showOrbit||a.input.viewHeld||!this.wants('rotate')||
+      age<CFG.tutorial.arriveMs||age>CFG.tutorial.cycleMs+CFG.tutorial.arriveMs)return this.hide();
+    this.view.draw('rotate',t,()=>this.view.orbit());
+  }
+  compare(t){
+    const a=this.a;
+    if(a.scrub||t-this.since<CFG.tutorial.arriveMs)return this.hide();
+    if(this.wants('compare'))return this.view.draw('compare',t,()=>this.view.wipe());
+    if(this.wants('interior')&&!$('#compareTabs').hidden&&!a.cabinReel)
+      return this.view.draw('interior',t,()=>this.view.button('#inside','Загляни в салон','Сравни чистую обивку с исходной','spark'));
+    this.hide();
+  }
+  jetStep(turn=false){
+    const a=this.a,g=a.g,view=this.view;
+    const [x,y]=view.world(a.travel.look);
+    // Relative controls let the player start from any clear part of the screen.
+    // Keep the sample near the crosshair, even after a grip far from centre.
+    const [title,sub]=turn?['Следующая сторона','Камера повернётся сама. Зажми снова']:washLesson[g.phase];
+    return view.sweep([x,y],g.phase===2?'rub':g.phase===3?'down':'wash',
+      title,sub,STAGE_ART[g.phase]);
+  }
+  workStep(){
+    const a=this.a,g=a.g,tool=a.head,v=this.view;
+    const map=q=>v.world(a.shop.project(q)),q=panelTarget(g);
+    if(!q)return null;
+    const pt=map(q),art=toolPic(tool),copy=bodyLesson[tool]||[currentStep(g).name,a.ui.workHint(tool)];
+    if(a.travel.surface)return v.brush(map,q,...copy,art);
+    const drag=dest=>v.stroke([pt,map(dest)],...copy,art,{pad:39,hold:tool===13||tool===12});
+    if(tool===13)return drag({...q,v:q.v+g.pace.pullDistance});
+    if(tool===12)return drag({...q,u:.974});
+    if(tool===16)return drag({...q,v:.5});
+    if(tool===19)return drag({...q,v:.94});
+    if(tool===17)return v.sweep(pt,'rub',...copy,art);
+    return v.stroke([pt],...copy,art,{pad:55,hold:tool!==22});
+  }
+  deal(t){
+    const a=this.a,s=a.screen,desk=a.dealer.desk;
+    if(a.dealer.busy||a.input.viewHeld||a.dealer.glide||t-this.rest<CFG.tutorial.retryMs)return this.hide();
+    if(s==='home'){
+      if(!this.first||t-this.since<CFG.tutorial.arriveMs)return this.hide();
+      return this.view.draw('start',t,()=>this.view.button('[data-do="buy"]','','','water',{gentle:true}));
+    }
+    if(s==='haggle'){
+      if(!a.dealer.slowBid)return this.hide();
+      return this.view.draw('haggle',t,()=>this.view.bargain());
+    }
+    const delay=s==='receipt'?CFG.market.payMs:s==='showroom'?920:CFG.tutorial.arriveMs;
+    if(t-this.since<delay||desk.doneAt!=null&&['yard','showroom'].includes(s)&&t-desk.doneAt<1650)return this.hide();
+    // Exactly one suggestion per decision. Never trap the player in a shop,
+    // a payment, or a particular choice of buyer.
+    if(this.tip===null)this.tip=this.choice(s)||false;
+    const p=this.tip;
+    if(!p||!this.wants(p.id))return this.hide();
+    return this.suggest(p.id,t,()=>this.view.button(p.selector,p.title,p.detail,p.pic,p));
+  }
+  choice(s){
+    const a=this.a,b=a.business,c=b.car,d=a.dealer,desk=d.desk;
+    const cue=(id,selector,title,detail,pic='hand',options={})=>({id,selector,title,detail,pic,...options});
+    const tap=(id,cmd,...args)=>cue(id,'[data-do="'+cmd+'"]',...args);
+    const fresh=id=>this.wants(id)&&!this.shown.has(id);
+    const afford=()=>desk.routes().some(x=>x.rank===0);
+    if(s==='market'){
+      if(fresh('market'))return cue('market','.listings','Сравни две машины','Нажми на фото и сравни прибыль','garage',{pick:'[data-do="lot'+(1-d.selected)+'"]',fingerX:.75,fingerY:.14});
+      if(fresh('tools')&&afford())return tap('tools','tools','Открой новый ремонт','Серый замок — нужен инструмент','service');
+      const car=desk.source,i=d.selected;
+      const found=car.faults.find(id=>desk.bought?.has(id)&&repairQuote(b,car,id).ready);
+      const ready=found||car.faults.find(id=>repairQuote(b,car,id).ready);
+      if(ready&&fresh('inspectlot'))return tap('inspectlot','inspect-'+i+'-'+ready,found?'Теперь можно чинить':'Осмотри до покупки','Зелёная галочка — ремонт доступен','find');
+      if(fresh('buy'))return tap('buy','buy','Выбираешь «'+model(car.n).name+'»?','Цена уже включает расходники','garage');
+    }
+    if(s==='yard'||s==='showroom'){
+      const id=c.faults.find(id=>repairQuote(b,c,id).ready);
+      if(id&&fresh('inspect'))return tap('inspect','inspect-0-'+id,'Что можно починить?','Осмотри деталь с галочкой','service');
+      if(s==='yard'){
+        if(!canOffer(b)&&fresh('resume'))return tap('resume','resumeBase','Вернись к работе','Сделай один ремонт или набери '+Math.round(CFG.market.earlySale*100)+'%','water');
+        if(fresh('early')&&canOffer(b))return tap('early','buyers','Продать можно уже сейчас','Продолжай работу, чтобы поднять цену','spark');
+      }else if(!c.mods&&fresh('tune')){
+        return tap('tune','tuning','Примерь тюнинг','Посмотри, как изменится прибыль','paint');
+      }else if(fresh('sell'))return tap('sell','buyers','Узнай, кто заплатит больше','Сначала сравним предложения','spark');
+      if(b.sold&&fresh('tools')&&afford())return tap('tools','tools','Расширяй мастерскую','Инструменты остаются после продажи','service');
+    }
+    if(s==='inspection'){
+      const q=repairQuote(b,desk.source,desk.id);
+      if(!q?.ready)return;
+      if(q.paid&&fresh('paid'))return tap('paid','startRepair','Продолжи с того же места','Деталь уже оплачена','check');
+      if(!c&&fresh('bundle'))return tap('bundle','buyRepair','Начни сразу с ремонта','В сумме машина, расходники и деталь','service');
+      if(c&&fresh('parts'))return tap('parts',b.status==='home'?'buyRepair':'startRepair',
+        'К прибыли '+delta(q.gain),'Стоимость детали уже учтена','service');
+    }
+    if(s==='tools'){
+      const line=desk.line;
+      if(desk.purchasedLine===line&&fresh('installed'))
+        return cue('installed','.sideBy .call','Инструмент твой','Он пригодится и на других машинах','check');
+      const item=RACK[line].items[b.tools[line]];
+      if(!item||desk.purchasedLine!=null)return;
+      if(fresh('equipment')&&item[1]<=gearBudget(b))
+        return cue('equipment','.gearTier.unlocks','Инструмент останется у тебя','Откроется работа «'+REPAIRS[item[2]].action+'»','service',{point:false});
+      if(fresh('rack'))return cue('rack','.rackTabs','Выбери раздел','Точки отмечают нужные инструменты','service',{point:false});
+    }
+    if(s==='tuning'){
+      if(fresh('mods'))return cue('mods','.mods','Примерка бесплатна','Коснись варианта и сравни прибыль','paint',{fingerX:.75,fingerY:.18});
+      if(fresh('apply')&&d.upgrade>=0&&!(c.mods&(1<<d.upgrade))&&modCost(c.n,d.upgrade)<=b.cash)
+        return cue('apply','.forecast','Проверь выгоду','Платишь только за установку','paint',{point:false});
+    }
+    if(s==='buyers'&&fresh('offers'))return cue('offers','.people','У каждого свой вкус','Сравни цены и выбери покупателя','spark',{pick:'[data-do="client'+d.customer+'"]',fingerX:.14,fingerY:.64});
+    if(s==='deal'&&fresh('deal'))return cue('deal','.sideBy','Продать или поторговаться?','В торге цена может и упасть','spark',{point:false});
+    if(s==='receipt'&&fresh('receipt')&&(distinct(b)<LEVELS.length||b.celebrated))
+      return tap('receipt','next',b.history[0].gain>0?'Твоя прибыль '+delta(b.history[0].gain):'Машина продана','На рынке тебя ждут две машины','garage');
+    if(s==='final'&&fresh('collection'))return tap('collection','garage','Все '+LEVELS.length+' машин собраны','Можно повторить любую работу','garage');
   }
 }
 
