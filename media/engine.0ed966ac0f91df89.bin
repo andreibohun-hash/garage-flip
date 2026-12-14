@@ -80323,12 +80323,28 @@ vec3 backdrop(vec3 origin,vec3 d,float level){
 const SURFACE_VS = `
 attribute vec4 aFinish;
 uniform float uRotor,uWind,uTime;
+uniform vec4 uFaults,uAxle;
 attribute vec4 aPigment;
 varying vec3 vP,vN,vPaint;
 varying vec2 vUV;
 varying vec4 vParam;
 void main(){
   vec3 local=position,nn=normal;
+  // The tread bulges against the ground. Keep the hub round. This is the
+  // same vertex path for the shadow-free depth prepass and the water mirror.
+  if(uFaults.w==1.&&aFinish.x*255.>1.5&&aFinish.x*255.<2.5&&aFinish.y<.021&&local.x>.41){
+    float r=uAxle.y;
+    float squash=(1.-smoothstep(.0,.54*r,local.y))*(1.-smoothstep(.64*r,1.02*r,abs(local.z-uAxle.x)));
+    local.x+=squash*r*.255;
+    local.z+=(local.z-uAxle.x)*squash*.41;
+    local.y*=1.-squash*.91;
+  }
+  if(uFaults.w==2.&&abs(aFinish.x*255.-22.5)<1.&&local.x>.48){
+    vec2 p=(local.yz-uAxle.yx)/uAxle.y;
+    float dent=1.-smoothstep(.064,.41,length(p-vec2(.418,.316)));
+    local.x-=uAxle.y*.24*dent;
+    local.yz-=p*uAxle.y*.27*dent;
+  }
   if(uRotor!=0.&&aFinish.x*255.>17.5&&aFinish.x*255.<19.5){
     bool outer=aFinish.x*255.>18.5;
     float angle=uRotor*(outer?-1.57:1.55)*sign(local.x);
@@ -80369,7 +80385,8 @@ varying vec2 vUV;
 varying vec4 vParam;
 uniform highp sampler3D uField;
 uniform vec3 uMods,uPaint;
-uniform vec4 uRibbon;
+uniform vec4 uRibbon,uFaults,uOriginal,uAxle;
+uniform vec2 uPane;
 uniform float uBuried;
 uniform sampler2D uUnits;
 uniform vec3 uVoxelScale,uVoxelOrigin,uAccent;
@@ -80813,6 +80830,55 @@ vec3 workshop(vec3 colour,vec3 p,float show,float grain,float ao,vec3 sun){
   return rallyPlate(colour,q,uJobInfo.x/uJobInfo.y,false,show,cloth,rubbed,grain,grit,oxide,light,intensity);
 }
 #endif
+#ifndef AUXILIARY
+// Shallow chipped facets and a few irregular radial fractures. Coordinates
+// stay attached to the curved glass when the player turns the car.
+float fracture(vec2 q,float size){
+  float r=length(q);
+  vec3 d=abs(vec3(q.x-.34*q.y,q.y+.24*q.x,.72*q.x+.89*q.y));
+  d=abs(d-.023*abs(fract(r*vec3(4.5,6.1,7.3))-.5));
+  float edge=min(min(d.x,d.y),d.z);
+  float w=clamp(.65*fwidth(q.x),.004,.028);
+  float stria=1.-smoothstep(.005,w+.011,edge);
+  return max(stria*(1.-smoothstep(size*.31,size,r)),1.-smoothstep(.016,w+.035,r));
+}
+vec3 distress(vec3 col,vec4 fault,float type,vec3 p,float dirt,float grain){
+  if(fault.x!=0.&&p.x>.1&&p.z>uRibbon.y-.23&&abs(p.y-uAxle.w)<.215&&
+     (type==8.||type==4.||type==0.)&&vPaint.b>.38){
+    vec2 q=(p.xy-uAxle.zw)*5.3;
+    if(fault.x>0.){
+      float split=fracture(q-vec2(.115,-.04),1.);
+      float hole=1.-smoothstep(.24,.28,length(q-vec2(.23,-.063))+.039*sin(q.x*24.+q.y*9.));
+      vec3 glass=vec3(.11,.155,.19)*(.79+.26*cos(q.x*8.-q.y*11.))*(1.-.94*hole);
+      col=glass+.056*min(col,vec3(1.))+split*vec3(.83,.896,.94)*(.93-.55*dirt);
+    }else{
+      vec3 haze=vec3(.734,.598,.335)*(.83+.19*q.y+.18*grain);
+      col=mix(col,haze,.79);
+    }
+  }
+  if(fault.y!=0.&&type==3.&&p.z>.127&&abs(p.x)<uRibbon.x*.849){
+    vec2 q=vec2(p.x-.287,(p.y-uPane.x)*.59/uPane.y-.038);
+    float k=fault.y>0.?fracture(q,.87):
+      max(fracture(q,.119),max(fracture(q+vec2(.586,.155),.101),fracture(q+vec2(.15,-.112),.069)));
+    col=mix(col,vec3(.84,.923,.99),k*(.95-.29*dirt));
+  }
+  if(fault.z>0.&&type==1.&&abs(p.z)>uRibbon.y-.132&&p.y<uAxle.w-.072){
+    float rust=texture2D(uGrime,(p.xy+p.z*.34)*1.79).g+grain*.14;
+    col=mix(col,vec3(.39,.119,.039)*(.94+grain),smoothstep(.267,.58,rust)*(.87-.48*dirt));
+  }
+  if(fault.w>=2.&&abs(p.z-uAxle.x)<uAxle.y&&p.x>uRibbon.x-.21&&p.y<1.78*uAxle.y){
+    vec2 q=(p.yz-uAxle.yx)/uAxle.y;
+    float wear=texture2D(uGrime,q*.5).g;
+    if(fault.w==2.&&length(q)<.80){
+      float bruise=1.-smoothstep(.12,.48,length(q-vec2(.342,.249))+.24*grain);
+      col=mix(col,vec3(.072,.062,.054)+.29*wear,bruise);
+    }else if(fault.w==3.&&length(q)<.56){
+      col=mix(col,vec3(.38,.132,.047)*wear,.53);
+    }
+  }
+  return col;
+}
+#endif
 vec3 triplanar(vec3 p,vec3 n){
   vec3 w=n*n;w*=w;w*=w;
   w/=max(.0001,w.x+w.y+w.z);
@@ -81147,6 +81213,12 @@ void main(){
     clay+=wet*vec3(.16,.103,.057)*rinsed;
     col=mix(col,clay,mud);
   }
+#ifndef AUXILIARY
+  if(uTool<.5&&vParam.y<20.&&foam<.88){
+    vec4 fault=(uMode<0.&&uWipe<0.)||(uWipe>=0.&&wipe<0.)?uOriginal:uFaults;
+    col=distress(col,fault,type,p,mud,grain);
+  }
+#endif
   float rimLight=sq(1.-ndv)*(.32+.68*sat(N.y*1.9+.38));
   col+=rimLight*mix(mix(vec3(.71,.343,.088),vec3(.126,.314,.53),uCold),vec3(.17,.214,.269),satin);
   if(satin>.0){
@@ -81464,6 +81536,7 @@ function geometry(buffer){
   const data=JSON.parse(new TextDecoder().decode(new Uint8Array(buffer,20,bytes)));
   const base=28+bytes,part=data.meshes[0].primitives[0];
   const geo=new T.BufferGeometry();
+  if(data.meshes[0].extras?.pieces)geo.userData.pieces=data.meshes[0].extras.pieces;
   function accessor(id){
     const a=data.accessors[id],v=data.bufferViews[a.bufferView];
     const type={5120:Int8Array,5121:Uint8Array,5123:Uint16Array,5125:Uint32Array,5126:Float32Array}[a.componentType];
@@ -81587,6 +81660,7 @@ class Stage {
     this.seq=0;
     this.U=asUniforms({
       uTime:0,uMods:V3(),uPaint:V3(),uRibbon:new T.Vector4(),uBuried:0,uWind:reduceMotion?0:1,uSky:null,uBack:null,uDock:null,uGrime:null,uLabels:null,uShadow:null,uYard:null,
+      uFaults:new T.Vector4(0,0,0,0),uOriginal:new T.Vector4(0,0,0,0),uAxle:new T.Vector4(),uPane:new T.Vector2(),
       uCold:0,uAz:0,uSun:V3(),uKey:V3(),uAccent:V3(.3,.9,1),uField:null,uPad:1,uLevel:1,uUnits:null,
       uVoxelOrigin:V3(),uVoxelScale:V3(),uDone:new Float32Array(6),uFlash:new Float32Array(6),
       uInspect:0,uFocus:V3(),uPolish:0,uMode:0,uWipe:-1,uTool:0,uPower:0,uRotor:0,uWindow:new T.Vector2(),
@@ -81633,7 +81707,7 @@ class Stage {
     // disposal callbacks now, while their context is still lost. The images,
     // typed arrays and material parameters remain available for the next draw.
     const textures=new Set();
-    for(const uniforms of [this.U,this.cabin?.u,bay?.U]){
+    for(const uniforms of [this.U,this.cabin?.u,bay?.standard?.U,bay?.lift?.U]){
       for(const {value} of Object.values(uniforms||{})){
         if(value?.isTexture&&!value.isRenderTargetTexture)textures.add(value);
       }
@@ -81692,6 +81766,10 @@ class Stage {
     U.uMods.value.set(0,0,0);
     const [x,z,r,front]=l.bay,[rear,offset,radius,band]=l.trim;
     U.uRibbon.value.set(x,z,band,n);
+    U.uAxle.value.set(front,r,l.lights[0],l.lights[1]);
+    // Measured centre and vertical extent of each curved windshield.
+    U.uPane.value.fromArray([[1.52,.54],[1.08,.42],[1.15,.45],[1.08,.54],[1.40,.69],
+      [.96,.40],[1.56,.75],[1.04,.43],[1.20,.55],[.92,.36]][n-1]);
     this.forged.children.forEach((face,i)=>{
       const side=i%2?-1:1;
       face.rotation.y=side<0?Math.PI:0;
@@ -81773,9 +81851,10 @@ class Stage {
   }
   // Fit the projected hull in an exact, bounded frame. This is also the playable
   // camera in the portrait edition. Occlusion, projection and picking use one lens.
-  pose(yaw,pitch,zoom=1,panX=0,panY=0,eye=null,station=null){
+  pose(yaw,pitch,zoom=1,panX=0,panY=0,eye=null,station=null,focus=null){
     if(this.walking){this.poseValid=false;this.walking=false;}
-    if(this.poseValid&&this.station===station&&yaw===this.yaw&&eye===this.fixedEye&&(eye!=null||pitch===this.pitch)&&zoom===this.zoom&&panX===this.panX&&panY===this.panY)return;
+    if(this.poseValid&&this.station===station&&yaw===this.yaw&&eye===this.fixedEye&&(eye!=null||pitch===this.pitch)&&zoom===this.zoom&&panX===this.panX&&panY===this.panY&&this.focus===focus)return;
+    this.focus=focus;
     this.poseValid=true;this.panX=panX;this.panY=panY;
     this.station=station;this.yaw=yaw;this.fixedEye=eye;this.zoom=zoom;
     const cam=this.cam,tan=this.tan;
@@ -81820,6 +81899,11 @@ class Stage {
     cam.lookAt(this.center);
     // Off-axis lens shift leaves room for the tool and HUD, even on a short screen.
     cam.zoom=zoom/approach;cam.updateProjectionMatrix();
+    if(focus){
+      const rel=focus.point.clone().sub(this.center);
+      const k=focus.mix*cam.zoom/((distance-rel.dot(out))*tan);
+      panX-=k*rel.dot(right)/cam.aspect;panY-=k*rel.dot(up);
+    }
     const shift=this.optics?this.optics.focusY+panY:.015+panY;
     // The full-screen sky stores the NDC centre, whereas Three's matrix uses
     // its negative. In portrait the shift is large enough to expose parallax.
@@ -82567,7 +82651,8 @@ class Atmosphere{
       for(const sign of [-1,1]){
         const power=this.clean(sign*x,y,z-.052,0);
         const c=clamp(s.cam.position.z-1.6,.05,1);
-        this.bulb(sign*x,y,z,.596,[1.,.78,.454],(.09+power*.916)*c);
+        const defect=sign===1?s.U.uFaults.value.x:0;
+        this.bulb(sign*x,y,z,.596,[1.,.78,.454],(.09+power*.916)*c*(defect>0?0:defect<0?.21:1));
         this.bulb(sign*bx,by,bz,.344,[1.,.135,.045],.096+this.clean(sign*bx,by,bz+.051,2)*.547);
       }
     }
@@ -84234,6 +84319,20 @@ class WashAudio {
     g.gain.setValueAtTime(.0001,t);g.gain.exponentialRampToValueAtTime(vol,t+.008);
     g.gain.exponentialRampToValueAtTime(.0001,t+duration);
     wave.connect(g).connect(this.out);wave.start(t);wave.stop(t+duration+.01);
+  }
+  workshop(id,kind,f){
+    if(kind==='buff'){
+      const pitch=id==='polishTrim'?182:117;
+      this.blip(pitch+f*26,pitch+42,.022,.129,0,'triangle');
+      this.burst(1480+f*800,.032,.144);
+    }else if(kind==='trace'||id==='resin'){
+      this.blip(432+180*f,562+f*180,.017,.155);
+      this.burst(1910,.047,.095);
+    }else{
+      for(const dt of [0,.038,.071]){
+        this.blip(189,76,.059,.046,dt,'triangle');this.burst(1560+f*610,.116,.032,dt);
+      }
+    }
   }
   ratchet(f){
     this.burst(5174,.29,.052);
@@ -85949,8 +86048,12 @@ function validBusiness(b){
   const receipt=r=>costs(r)&&nat(r.sale)&&r.sale>0&&r.sale<=b.sold&&nat(r.i)&&!!BUYERS[r.i]&&
     nat(r.offer)&&Number.isSafeInteger(r.bonus)&&nat(r.price)&&nat(r.spent)&&Number.isSafeInteger(r.gain)&&
     r.offer+r.bonus===r.price&&r.price-r.spent===r.gain;
-  if(!b||![b.cash,b.sold,b.best,b.profit].every(nat)||typeof b.celebrated!=='boolean')return false;
+  if(!b||![b.cash,b.sold,b.best].every(nat)||!Number.isSafeInteger(b.profit)||typeof b.celebrated!=='boolean')return false;
   if(!Array.isArray(b.book)||b.book.length!==LEVELS.length||!Array.isArray(b.history)||!Array.isArray(b.lots))return false;
+  equipLegacy(b);
+  if(!Array.isArray(b.tools)||b.tools.length!==RACK.length||
+    !RACK.every((r,i)=>nat(b.tools[i])&&b.tools[i]>=r.start&&b.tools[i]<=r.items.length))return false;
+  const validFaults=list=>Array.isArray(list)&&list.length===3&&new Set(list).size===3&&list.every(id=>STATIONS.includes(id));
   if(b.history.length!==Math.min(b.sold,CFG.market.recordLimit)||
      !b.history.every((r,i)=>receipt(r)&&r.sale===b.sold-i)||
      !b.book.every((r,i)=>r===null||receipt(r)&&r.n===i+1)||
@@ -85960,12 +86063,31 @@ function validBusiness(b){
   // model can return. Affordability only applies before a purchase.
   if(b.sold){
     if(b.lots.length!==2||!b.lots.every(l=>vehicle(l)&&l.n!==b.history[0].n&&
-       nat(l.price)&&l.price>0&&nat(l.parts)&&nat(l.total)&&nat(l.estimate)&&l.total===l.parts+l.price&&
+       nat(l.price)&&l.price>0&&nat(l.parts)&&nat(l.total)&&nat(l.estimate)&&l.total===l.parts+l.price&&validFaults(l.faults)&&
        (b.car||l.total<=b.cash))||b.lots[0].n===b.lots[1].n)return false;
   }else if(b.lots.length||b.profit||distinct(b)||b.car?.n!==1)return false;
   if(b.car){
     const c=b.car;
     if(!costs(c)||!['home','work','service','showroom'].includes(b.status))return false;
+    if(!validFaults(c.faults)||!c.orders||typeof c.orders!=='object'||Array.isArray(c.orders)||
+      !Number.isFinite(c.base)||c.base<0||c.base>1)return false;
+    if(c.active!==null&&(!c.faults.includes(c.active)||!c.orders[c.active]))return false;
+    for(const [id,state] of Object.entries(c.orders)){
+      if(!c.faults.includes(id)||!equipped(b,id)||!state||!nat(state.index)||state.index>REPAIRS[id].steps.length)return false;
+      const current=TASKS[REPAIRS[id].steps[state.index]];
+      if(!current){
+        if(c.active===id)c.active=null;
+        continue;
+      }
+      if(!nat(state.done)||state.done>=(1<<current.from.length)-1)state.done=0;
+      if(!['trace','buff'].includes(current.kind)||!Number.isFinite(state.volume)||state.volume<0||state.volume>=1)state.volume=0;
+      if(current.kind==='buff'){
+        if(!Array.isArray(state.mask)||state.mask.length!==CFG.bay.cols*CFG.bay.rows||!state.mask.every(x=>nat(x)&&x<256)){
+          delete state.mask;state.volume=0;
+        }
+        if(!Array.isArray(state.cursor)||state.cursor.length!==2||!state.cursor.every(x=>Number.isFinite(x)&&Math.abs(x)<600))delete state.cursor;
+      }
+    }
     if(b.sold&&!b.lots.some(l=>l.n===c.n&&l.price===c.paid&&l.parts===c.parts))return false;
     if(b.status==='home'&&(b.sold||spent(c)))return false;
     const spec=model(c.n),t=c.service;
@@ -85978,7 +86100,7 @@ function validBusiness(b){
     if(task?.kind!=='pour'||!Number.isFinite(t.volume)||t.volume<0||t.volume>=1)t.volume=0;
     if(b.status==='service'&&!task)readyForSale(b);
   }else if(!['receipt','final','market'].includes(b.status)||!b.history.length)return false;
-  return b.cash===CFG.market.float+b.profit-(b.car?spent(b.car):0);
+  return b.cash===CFG.market.float+b.profit-investment(b)-(b.car?spent(b.car):0);
 }
 function loadSave(){
   try{
@@ -86171,7 +86293,7 @@ class Game {
     window.addEventListener('hashchange',()=>this.openLink(location.hash.slice(1).toLowerCase()));
     this.s.canvas.addEventListener('webglcontextlost',event=>{
       event.preventDefault();this.lost=true;this.syncPause();this.input.releaseAll();this.bay.cancel();this.checkpoint();
-      this.s.releaseContext(this.bay.scene);
+      this.s.releaseContext(this.bay);
       this.ui.message('Перезапускаю графику…',30000);
     });
     this.s.canvas.addEventListener('webglcontextrestored',()=>{
@@ -86194,6 +86316,7 @@ class Game {
       if(DEAL_SCREENS.includes(this.screen))this.dealer.layout();
       this.applyView();this.ui.layout?.();
       if(this.screen==='service')this.bay.draw(this.t);
+      else if(this.screen==='tools'&&this.bay.lift)this.bay.lift.wall(this.t,this.dealer.desk);
       else if(!$('#overlay').hidden&&this.ui.returnTo==='service')this.bay.draw(this.t);
       else this.s.frame(this.t,true);
     }
@@ -86239,8 +86362,10 @@ class Game {
     }
     if(!g||token!==this.pending)return false;
     this.g=g;this.lastPart=-1;this.compareBack=null;
+    this.dealer.condition();
     this.preview=this.demo?stage:null;this.cabinReel=false;
-    const clean=!['work','home','market'].includes(stage);
+    const early=['receipt','final'].includes(stage)&&this.business.history[0]?.base<CFG.market.cleaning;
+    const clean=!['work','home','market'].includes(stage)&&!early;
     if(clean){
       const target=stage==='cabin'?g.plan.findIndex(op=>op.tool>=22):stage==='repair'?CFG.stages.length:g.plan.length-1;
       g.phase=target;
@@ -86291,7 +86416,7 @@ class Game {
     }else{
       this.s.effects.hide=true;
       this.s.cabin.replay=this.s.cabin.still=false;
-      this.s.U.uMode.value=clean?1:-1;
+      this.s.U.uMode.value=clean?1:early?0:-1;
       this.cine={yaw:stage==='market'?(g.spec.auction??g.spec.show):g.spec.show,pitch:g.spec.elevation,zoom:1};
       if(stage==='service')await this.bay.open();
       else this.dealer.show(stage);
@@ -86304,6 +86429,7 @@ class Game {
   checkpoint(){
     const g=this.g;
     if(!g||g.won||this.demo||this.business.status!=='work'||this.business.car.n!==g.num||this.screen==='load')return;
+    this.business.car.base=clamp(g.clean)*CFG.market.cleaning;
     if(g.clean>0)this.save.checkpoints[g.num]=packJob(g,this.view);
     else delete this.save.checkpoints[g.num];
     if(!persist(this.save)&&!this.warnStorage){
@@ -86680,6 +86806,9 @@ class Game {
     if(this.screen==='service'){
       this.bay.tick(t);this.frameAt=t;return;
     }
+    if(this.screen==='tools'&&this.bay.lift){
+      this.bay.lift.wall(t,this.dealer.desk);this.frameAt=t;return;
+    }
     if(!force&&this.screen==='game')this.travel.present?.(t);
     this.input?.tick(t);
     this.updateCamera(t);
@@ -86698,6 +86827,7 @@ class Game {
     if(this.screen==='reveal'||this.screen==='compare')this.updateFinish(t);
     this.ui.update(t,force);
     s.frame(t,force);
+    if(this.screen==='inspection')this.bay.lift?.diagnose(t,this.dealer.desk);
     this.dealer.payout?.draw(t);
     this.frameAt=t;
   }
@@ -86785,6 +86915,10 @@ class Interface{
     this.bearing=$('#bearing');this.pointerAt=-1;this.outAt=0;
     this.toast=$('#toast');this.ends=0;this.nextDebug=0;
     $('#pause').onclick=()=>this.menu();
+    $('#toYard').onclick=()=>{
+      if(game.screen!=='game'||game.active||game.input?.contacts.size||game.input?.stroke)return;
+      game.audio.click();game.dealer.desk.park();
+    };
     const sound=$('#sound');
     if(sound)sound.onclick=()=>this.mute();
     if($('#lift'))$('#lift').onclick=()=>game.top();
@@ -87051,7 +87185,7 @@ class PortraitMenus extends Interface{
   pauseMenu(count){
     const a=this.a,g=a.g,l=g.spec,all=a.save.unlockAll,b=a.business,key=this.returnTo;
     const service=key==='service',work=key==='game',dirty=work||['home','market'].includes(key);
-    const pct=work?Math.floor(100*CFG.market.cleaning*g.clean):service?
+    const pct=service&&a.bay.extra?Math.floor(100*serviceProgress(a.bay.car,a.bay.work)):work?Math.floor(100*CFG.market.cleaning*g.clean):service?
       Math.floor(100*(CFG.market.cleaning+(1-CFG.market.cleaning)*serviceProgress(l,b.car.service))):dirty?0:100;
     const task=service?a.bay.task.label:work?(workPhase(g)?currentStep(g).name:STAGE_ACTION[g.phase]):
       ({home:'Свой фургон',market:'Авторынок',final:'Коллекция собрана',receipt:'Продано',tuning:'Тюнинг',haggle:'Торг'})[key]||'К продаже готово';
@@ -87068,6 +87202,7 @@ class PortraitMenus extends Interface{
         </div>
         ${work||service?`<div class="heroMeter"><i><b style="width:${pct}%"></b></i>${pct}%</div>`:''}
       </div>
+      ${work||service?`<button class="openGarage boxMenu" data-cmd="park">${icon('service')}В мастерскую<span>Ремонт и продажа</span>${icon('arrow')}</button>`:''}
       ${a.demo?`<button class="openGarage goCareer" data-cmd="career">${icon('back')}Вернуться в карьеру</button>`:''}
       <button class="openGarage" data-cmd="garage">${icon('garage')}Гараж
         <span>Собрано ${count} из ${LEVELS.length}</span>${icon('arrow')}</button>
@@ -87119,7 +87254,8 @@ class PortraitMenus extends Interface{
     if(!a.unlocked(n))return;
     const record=b.book[n-1];
     const parts=[['work','water','Мойка'],['repair','sander','Кузов'],['cabin','hand','Салон'],
-      ['service','service','Сервис'],['showroom','paint','Тюнинг и продажа']];
+      ['service','service','Сервис'],['showroom','paint','Тюнинг и продажа'],
+      ...STATIONS.map(id=>[id,'service',REPAIRS[id].action])];
     this.sheet('menu',l.name,`<div class="jobHero">
         <img src="${thumb(n,!record&&!a.save.unlockAll)}" alt="">
         <div class="heroCopy"><small>${l.year} · ${l.engine}</small><b>${l.type}</b>
@@ -87130,8 +87266,10 @@ class PortraitMenus extends Interface{
   }
   confirm(which){
     const all=which==='clear',back=this.a.screen==='settings'?'settings':'menu';
-    if(!all&&!(this.a.business.car&&['work','service'].includes(this.a.business.status)))return this.menu();
+    const extra=this.a.business.car?.active;
+    if(!all&&!extra&&!(this.a.business.car&&['work','service'].includes(this.a.business.status)))return this.menu();
     const msg=all?'Коллекция, деньги и незавершённые работы Garage Flip на этом устройстве будут удалены. Настройки сохранятся.':
+      extra?'Заново начнётся только эта работа. Остальные ремонты и оплаченные детали сохранятся.':
       'Ты снова начнёшь с мойки «'+shortTitle(this.a.g.spec)+'». За детали повторно платить не придётся.';
     const buttons=`<button class="ghost erase" data-cmd="${which}Yes">${all?'Сбросить':'Заново'}</button>
       <button class="primary" data-cmd="${back}">Отмена</button>`;
@@ -87139,7 +87277,8 @@ class PortraitMenus extends Interface{
   }
   help(){
     const items=[
-      ['garage','Авторынок','Отмой и продай свой фургон. Выбирай следующую машину из двух лотов. Сразу оплати и машину, и расходники.'],
+      ['garage','Авторынок','На карточке нажми на повреждение. Зелёная галочка означает, что инструмент есть. Красный крестик покажет, что купить. Прогноз учитывает мойку, сервис и доступные ремонты.'],
+      ['service','Гараж','Нажми «Гараж» во время мойки, чтобы выбрать ремонт или продать машину. Инструменты останутся в гараже. За каждую деталь платишь один раз.'],
       ['water','Мойка','Зажми экран в любом месте. Струя сразу бьёт в прицел. Веди пальцем, чтобы целиться. После поворота камеры отпусти и нажми снова.'],
       ['scrub','Губка','Таким же жестом веди губку по пене. На смыве попробуй узкую турбострую. Слева можно изменить приближение.'],
       ['fix','Кузов','Для обработки поверхности веди пальцем откуда удобно. Точечные работы начинай на метках. Присоску тяни вниз, а наклейку переставь снизу на контур.'],
@@ -87210,6 +87349,7 @@ class PortraitMenus extends Interface{
     if(pane.scrollTop!==top)pane.scrollTop=top;
   }
   command(cmd,button){
+    if(cmd==='park')return this.a.dealer.desk.park();
     if(cmd==='trial')return this.trial(Number(button.dataset.car));
     if(cmd==='career')return this.a.dealer.career().catch(e=>this.a.fail(e));
     if(cmd==='sound')return this.mute();
@@ -87793,6 +87933,7 @@ attribute vec4 aPigment,aFinish;
 varying vec4 vProps;
 varying vec3 vPaint,vN,vP;
 varying vec2 vUV;
+varying float vGauge;
 void main(){
   vec4 p=modelMatrix*vec4(position,1.);
   vP=p.xyz;
@@ -87800,16 +87941,18 @@ void main(){
   vProps=vec4(aFinish.xy*255.,aFinish.zw);
   vN=normalMatrix*normal;
   vUV=uv;
+  vGauge=(position.y+52.)/86.;
   gl_Position=projectionMatrix*viewMatrix*p;
 }`;
 const BAY_FS=`
 uniform sampler2D inkMap,skyMap;
 uniform vec3 paint;
-uniform float coolant;
+uniform float coolant,filled;
 uniform vec4 castShade;
 varying vec4 vProps;
 varying vec3 vPaint,vN,vP;
 varying vec2 vUV;
+varying float vGauge;
 void main(){
   float type=floor(vProps.x+.5),id=floor(vProps.y+.5);
   vec3 n=normalize(vN);
@@ -87842,6 +87985,22 @@ void main(){
   vec3 highlight=warm*gloss*1.14+strip*cold*.54+fres*(.22+sky*.51);
   base+=highlight*(1.-rubber*.72)*(.25+.75*ao)*(.38+polished+.28*sun);
   base=mix(base,sky*.78*ao+highlight*.72,polished*.52);
+  if(type==30.){
+    vec2 d=vP.xy-vec2(215.,-169.);
+    float r=length(d)+.8*sin(d.x*.5);
+    float film=1.-smoothstep(20.,57.,r);
+    float stripe=.08*cos(vP.x*.024+vP.y*.009)+.045*sin(vP.x*.059);
+    base=base*(.91+stripe)+vec3(.029,.044,.069)*ao+.14*sky*fres;
+    base=mix(base,vec3(.074,.042,.024)+.49*highlight+.09*sky,film*.83);
+  }
+  if(type==33.){
+    float level=1.-filled-vGauge;
+    base=mix(vec3(.085,.116,.14),mix(vec3(1.,.61,.062),vec3(.07,.82,.99),coolant),smoothstep(-.02,.02,level));
+    base+=.19*highlight+.51*(1.-smoothstep(.0,.028,abs(level)));
+  }
+  if(type==24.)base+=paint*.16*(.5+.5*cos(vP.y*.031))+.085*sky;
+  if(id==24.)base*=.74-.25*smoothstep(120.,472.,length((vP.xy-vec2(215.,-222.))*vec2(.82,.77)));
+  if(id==5.)base*=.88+.12*n.y+.09*n.z;
   if(id==0.)base*=.78-.26*smoothstep(91.,325.,length((vP.xy-vec2(215.,-280.))*vec2(.95,.76)));
   if(id<castShade.w&&castShade.z>0.){
     float dist=length((vP.xy-castShade.xy)*vec2(.83,1.23))/castShade.z;
@@ -87850,85 +88009,149 @@ void main(){
   base+=grain*(.007+.021*rubber+.011*polished);
   gl_FragColor=vec4(base,1.);
 }`;
-// Flow uses an animated strip over the 3D funnel. Keep topology stable so
-// holding a can on a phone does not allocate textures or geometry per frame.
+// A deforming tube, an animated meniscus and one instanced set of splashes.
+// Mesh topology and shader programs survive all oil and coolant changes.
 class BayLiquid{
-  constructor(scene){
-    const uniforms=this.U=asUniforms({second:0,liquid:0,thick:1});
-    const mat=materials(uniforms,`
-      varying vec2 vUv;
-      void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,`
-      varying vec2 vUv;
-      uniform float second,liquid,thick;
-      void main(){
-        float x=vUv.x*2.-1.,y=vUv.y;
-        float turn=31.*y-second*19.;
-        float bump=sin(turn)+.37*sin(2.2*turn);
-        float s=x+.052*bump;
-        if(abs(s)>thick*(.88+.08*cos(turn)))discard;
-        vec3 mainCol=liquid<.5?vec3(.16,.095,.086):liquid<1.5?vec3(1.,.52,.025):vec3(.07,.65,.95);
-        vec3 col=mix(mainCol*.37,mainCol,.91-.68*s*s+.04*bump);
-        col+=vec3(1.,.91,.73)*(.64-.25*bump)*(1.-smoothstep(.05,.21,abs(s+.37)));
-        col+=vec3(.36,.75,.9)*(.42-.15*bump)*(1.-smoothstep(.032,.082,abs(s-.54)));
-        gl_FragColor=vec4(col,1.);
-      }`,{side:T.DoubleSide});
+  constructor(scene,environment){
     this.group=new T.Group();scene.add(this.group);
-    const geo=new T.PlaneGeometry(1,1,1,24);
-    this.pos=geo.attributes.position;
-    this.flow=new T.Mesh(geo,mat);this.flow.frustumCulled=false;this.group.add(this.flow);
-    const poolGeo=new T.CircleGeometry(1,44);
-    const poolMat=new T.MeshBasicMaterial({color:0x49322a});
-    this.pool=new T.Mesh(poolGeo,poolMat);this.group.add(this.pool);
-    this.ripples=Array.from({length:3},()=>{
-      const q=new T.Mesh(new T.RingGeometry(.9,1,28),new T.MeshBasicMaterial({transparent:true,opacity:.6,depthWrite:false,color:0xffe6aa}));
-      this.group.add(q);return q;
-    });
-    this.drops=Array.from({length:14},(_,i)=>{
-      const q=new T.Mesh(poolGeo,i%3?poolMat:new T.MeshBasicMaterial({color:0xffecb2}));
-      this.group.add(q);return q;
-    });
+    const U=this.U=asUniforms({sky:environment,sec:0,liquid:0,rate:1,depth:0,
+      source:V3(),target:V3(),fall:1,tail:0});
+    const colour=`
+      uniform sampler2D sky;
+      uniform float sec,liquid,rate,depth;
+      vec3 oil(float thin){
+        return liquid<.5?mix(vec3(.036,.017,.024),vec3(.39,.159,.05),thin):
+          liquid<1.5?mix(vec3(.74,.204,.004),vec3(1.,.817,.146),thin):
+          mix(vec3(.01,.21,.587),vec3(.34,.96,1.),thin);
+      }
+      vec3 env(vec3 n){
+        vec3 r=reflect(vec3(0.,0.,-1.),n);
+        vec3 e=texture2D(sky,vec2(.51+r.x*.44,.5+r.y*.32),2.).rgb;
+        float strip=1.-smoothstep(.056,.23,abs(r.x+.19*r.y+.64));
+        float other=1.-smoothstep(.01,.075,abs(r.x-.04*r.y-.86));
+        return .43*e+strip*vec3(1.13,.91,.76)+other*vec3(.59,.86,1.);
+      }`;
+    const tube=materials(U,`
+      uniform vec3 source,target;
+      uniform float sec,rate,liquid,fall,tail;
+      varying vec3 vNorm;
+      varying float vHeight;
+      void main(){
+        float p=mix(tail,fall,1.-uv.y),drain=1.-step(.5,liquid);
+        vHeight=p;
+        float wave=p*9.-sec*10.;
+        float ripple=sin(wave)+.42*sin(wave*2.39)+.21*cos(wave*3.771);
+        float squeeze=1.+.069*ripple+(.11-.051*drain)*sin(p*3.7-sec*8.);
+        float radius=mix(8.7,11.3,drain)*sqrt(rate)*squeeze*inversesqrt(1.+2.61*p);
+        radius*=1.+.41*pow(1.-p,11.)+.53*pow(p,31.);
+        vec3 path=mix(source,target,p);
+        path.y=mix(source.y,target.y,p*(.33+.67*p));
+        path.x+=(drain*2.2-7.9)*sin(p*3.14159)+ripple*(.77+.61*drain)*p;
+        path+=vec3(position.x,0.,position.z)*radius;
+        vNorm=normalize(vec3(position.x,.061*cos(wave*2.39)+.02*sin(wave),position.z));
+        gl_Position=projectionMatrix*viewMatrix*vec4(path,1.);
+      }`,colour+`
+      varying vec3 vNorm;
+      varying float vHeight;
+      void main(){
+        float s=vHeight;
+        vec3 n=normalize(vNorm);
+        n=normalize(n+vec3(.045*sin(33.*s-sec*18.),0.,0.));
+        float edge=1.-abs(n.z);
+        vec3 c=oil(clamp(.25+edge*.69+s*.36+.052*sin(25.*s-sec*18.),0.,1.));
+        float strength=liquid<.5?.6:.47;
+        c+=env(n)*strength*(.76+.18*sin(s*13.-sec*9.));
+        c+=vec3(.93,.88,.59)*.66*(1.-smoothstep(.014,.071,abs(n.x-.514)));
+        c=mix(c,oil(.19),.17*(1.-edge));
+        gl_FragColor=vec4(c,1.);
+      }`,{side:T.FrontSide});
+    this.flow=new T.Mesh(new T.CylinderGeometry(1,1,1,18,32,true),tube);
+    this.flow.frustumCulled=false;this.group.add(this.flow);
+    const pool=materials(U,`
+      varying vec2 vUV;
+      void main(){vUV=2.*uv-1.;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
+      colour+`
+      varying vec2 vUV;
+      void main(){
+        vec2 st=vUV;
+        float r=length(st),turn=atan(st.y,st.x);
+        float k=liquid<.5?1.:.56;
+        float w=sin(26.*r*k-sec*12.+.23*cos(turn*5.+sec*2.));
+        float f=cos(39.*r*k-sec*17.+.22*cos(turn*7.));
+        float ripple=(.24*w+.14*f)*rate*(1.-r);
+        vec2 slope=(.07+.08*rate)*vec2(sin(st.y*13.+sec*1.1),cos(st.x*14.+sec*2.));
+        vec3 n=normalize(vec3(st*(.13+ripple/max(.06,r)-.65*pow(r,12.))+slope,1.));
+        float meniscus=smoothstep(.78,1.,r);
+        vec3 c=oil(.24*(1.-depth)+.58*meniscus);
+        c+=vec3(.125,.22,.33)*(1.-r)*(.21+.26*w);
+        c+=env(n)*(.22+.46*meniscus+.24*rate);
+        c+=vec3(.71,.63,.57)*(.43+.31*cos(turn*2.))*(.48*w+.5)*pow(.5+.5*w,7.)*(1.-r)*rate;
+        c+=vec3(.82,.76,.53)*smoothstep(.86,1.,r)*.37;
+        c=mix(c,oil(.095),.61*(1.-smoothstep(.011,.135,r))*rate);
+        gl_FragColor=vec4(c,1.);
+      }`,{side:T.DoubleSide});
+    this.pool=new T.Mesh(new T.CircleGeometry(1,62),pool);this.group.add(this.pool);
+    const dropMat=materials(U,`
+      varying vec3 vN;
+      void main(){
+        vN=normal;
+        gl_Position=projectionMatrix*modelViewMatrix*instanceMatrix*vec4(position,1.);
+      }`,colour+`
+      varying vec3 vN;
+      void main(){
+        vec3 n=normalize(vN);
+        gl_FragColor=vec4(oil(.8-.42*n.z)+env(n)*.85+.22*max(0.,n.y),1.);
+      }`);
+    this.drop=new T.InstancedMesh(new T.SphereGeometry(1,8,6),dropMat,23);
+    this.drop.frustumCulled=false;this.group.add(this.drop);
+    this.dummy=new T.Object3D();
   }
-  stream(t,mode,x,y,u,v,rate,fraction){
+  stream(t,mode,x,y,u,v,rate,fraction,fall=1,tail=0){
     this.group.visible=true;
     const drain=!mode,U=this.U,pool=this.pool;
-    U.second.value=t*.001;U.liquid.value=mode;
-    U.thick.value=Math.sqrt(rate);
-    const z=drain?174:220;
-    this.flow.visible=rate>.012;
-    for(let i=0;i<25;i++){
-      const p=i/24,f=drain?p:p*(2-p);
-      const xx=x+(u-x)*f+(drain?2.1:1.6)*Math.sin(t*.012-i*.3)-Math.sin(Math.PI*p)*(drain?0:8);
-      const w=(drain?14:11)*(1-p*.45),yy=-(y+(v-y)*p);
-      this.pos.setXYZ(i*2,xx-w,yy,z);this.pos.setXYZ(i*2+1,xx+w,yy,z);
-    }
-    this.pos.needsUpdate=true;
+    U.sec.value=t*.001;U.liquid.value=mode;U.rate.value=rate;U.depth.value=fraction;
+    U.fall.value=fall;U.tail.value=tail;
+    U.source.value.set(x,-y,drain?121:236);
+    U.target.value.set(u,-v,drain?110:163);
+    this.flow.visible=rate>.012&&tail<fall;
     pool.visible=fraction>0||rate>.05;
-    pool.material.color.setHex([0x30222b,0xf08a14,0x06a5d6][mode]);
     const r=drain?Math.sqrt(fraction):clamp(fraction*3+.4*rate);
-    pool.position.set(u,-v,drain?98:152);
-    pool.scale.set(drain?127*r:12+17*r,drain?34*r:12+17*r,1);
-    const tick=t*.0022;
-    this.ripples.forEach((q,i)=>{
-      const p=(tick+i/3)%1;
-      q.visible=rate>.03;
-      q.position.set(u,-v,z+1);
-      q.scale.set((drain?60:28)*p,(drain?18:26)*p,1);
-      q.material.opacity=(1-p)*.67*rate;
-    });
-    this.drops.forEach((q,i)=>{
-      const p=(tick*(1+i%4*.19)+i*.4281)%1;
-      const dx=((i*1037.1%73)-36.5),dy=(i%3)*6;
-      q.visible=rate>.03;
-      q.position.set(u+dx*p*(drain?2:.76),-v-dy*p+Math.sin(Math.PI*p)*(14+1.6*i),z+2);
-      q.scale.set((1-p)*4,(1-p)*5,1);
-    });
+    pool.position.set(u,-v,drain?102:153);
+    pool.rotation.x=drain?-1.194:0;
+    pool.scale.setScalar(drain?135*r:13+18*r);
+    const instance=this.drop,M=this.dummy;
+    let n=0;
+    const set=(x,y,z,sz,h)=>{
+      M.position.set(x,-y,z);M.scale.set(sz,h,sz);M.updateMatrix();
+      instance.setMatrixAt(n++,M.matrix);
+    };
+    if(fall>=.99&&rate>.04){
+      for(let i=0;i<19;i++){
+        const life=(t*.0018*(1+i%5*.21)+i*.38197)%1;
+        const rad=i*2.39996,reach=(drain?40:18)*(1+i%4*.37)*rate;
+        const dx=Math.cos(rad)*life*reach,dz=Math.sin(rad)*life*reach;
+        const dy=life*(1-life)*(55+(i%7)*18)*Math.sqrt(rate);
+        const sz=(1-life)*(2.7+.61*(i%4));
+        set(u+dx,v-dy+(drain?dz*.27:dz*.41),(drain?112:172)+dz,sz,sz*1.23);
+      }
+    }
+    if(tail>0&&tail<1){
+      for(let i=0;i<3;i++){
+        const f=clamp(tail*1.96-i*.465);
+        if(f===0||f===1)continue;
+        set(x+i*1.47,y+f*f*(v-y),140,3.8-.65*i,4+4.8*f);
+      }
+    }
+    instance.count=n;instance.visible=n>0;
+    if(n)instance.instanceMatrix.needsUpdate=true;
   }
 }
+
 class BayScene{
   constructor(a,geometry,labels){
     this.a=a;this.scene=new T.Scene();
     this.cam=new T.OrthographicCamera(-1,1,1,-1,1,2200);this.cam.position.z=1100;
-    const U=this.U=asUniforms({inkMap:labels,skyMap:a.s.U.uSky.value,paint:V3(),coolant:0,castShade:new T.Vector4()});
+    const U=this.U=asUniforms({inkMap:labels,skyMap:a.s.U.uSky.value,paint:V3(),coolant:0,filled:0,castShade:new T.Vector4()});
     const mat=materials(U,BAY_VS,BAY_FS,{side:T.DoubleSide});
     const pos=geometry.attributes.position.array,surf=geometry.attributes.aFinish.array,groups=[];
     // Undo the islands used for AO baking. Put a local pivot on the ratchet.
@@ -87946,7 +88169,7 @@ class BayScene{
       const mesh=new T.Mesh(g,mat);
       mesh.frustumCulled=false;this.scene.add(mesh);return mesh;
     });
-    this.liquid=new BayLiquid(this.scene);
+    this.liquid=new BayLiquid(this.scene,a.s.U.uSky.value);
   }
   fit(){
     const el=this.a.s.canvas,r=el.getBoundingClientRect(),ar=r.width/r.height;
@@ -87975,29 +88198,32 @@ class BayScene{
     const shade=(x,y,r,id)=>U.castShade.value.set(x+7,-y-10,r,id);
     this.liquid.group.visible=false;
     for(const m of this.pieces)m.visible=false;
-    this.put(0);
+    this.put(key==='drain'?24:0);
     shade(0,0,0,0);
     if(key==='drain'){
-      this.put(2);this.put(5);
+      const tray=reduceMotion||c||b.hand?0:1-smooth(clamp((t-b.entered)/370));
+      this.put(2);this.put(5,0,350*tray);
       const pull=smooth(clamp(dt*7)),remove=287*pull;
       this.put(4,215+remove,169+69*pull,24*pull,1.027*(2*f-1));
       const plug=dt<.5?pull:1-smooth(clamp((dt-.83)*6));
       this.put(3,215+plug*255,169,plug*23,f*2.8+plug*4);
       shade(215+remove+Math.sin(1.027*(2*f-1))*96,264-47*Math.abs(f-.5),67,4);
       if(c){
-        const rate=clamp((dt-.032)*16)*clamp((.88-dt)*4.3);
-        this.liquid.stream(t,0,215,169,215,415,rate,smooth(clamp(dt*1.34)));
+        const rate=smooth(clamp((dt-.04)*14))*clamp((.935-dt)*4.1);
+        this.liquid.stream(t,0,215,169,215,409,rate,smooth(clamp((dt-.154)*1.32)),
+          clamp((dt-.04)*6),clamp((dt-.73)*4.6));
       }
     }else if(key==='pour'||key==='coolant'){
-      this.put(key==='pour'?1:21);this.put(7);
+      this.put(key==='pour'?1:21,0,56);this.put(7,0,56);
       const tilt=(c?1-smooth(clamp((dt-.16)*1.31)):f)*1.82;
       const pct=tilt/1.82,slide=dt*dt;
-      const x=321-64*pct+125*slide,y=141+6*pct-54*slide;
+      const x=321-57*pct+125*slide,y=141-32*pct-54*slide;
       this.put(6,x,y,238,tilt);
       shade(x,y,93,6);
-      const spoutX=x-51*Math.cos(tilt)-92*Math.sin(tilt),spoutY=y+51*Math.sin(tilt)-92*Math.cos(tilt);
+      const spoutX=x-51*Math.cos(tilt)-99*Math.sin(tilt),spoutY=y+51*Math.sin(tilt)-99*Math.cos(tilt);
       const rate=c?clamp(1-dt*3.4):clamp((f-.33)/.67);
-      this.liquid.stream(t,key==='pour'?1:2,spoutX,spoutY,182,279,rate,c?1:b.volume);
+      U.filled.value=c?1:b.volume;
+      this.liquid.stream(t,key==='pour'?1:2,spoutX,spoutY,182,335,rate,c?1:b.volume);
     }else if(key==='filterOut'||key==='filterIn'){
       this.put(8);
       const out=key==='filterOut',y=out?278-170*f-dt*dt*375:108+170*f+6*land;
@@ -88065,20 +88291,27 @@ class Mechanic{
   }
   prepare(){
     return this.pending??=Promise.all([binary('bench.glb'),texture('bench.webp','label')])
-      .then(([glb,atlas])=>{this.scene=new BayScene(this.a,geometry(glb),atlas);})
+      .then(([glb,atlas])=>this.standard=new BayScene(this.a,geometry(glb),atlas))
       .catch(e=>{this.pending=null;throw e;});
+  }
+  prepareLift(){
+    return this.pendingLift??=binary('lift.glb')
+      .then(glb=>this.lift=new LiftScene(this.a,geometry(glb)))
+      .catch(e=>{this.pendingLift=null;throw e;});
   }
   async open(){
     const a=this.a,token=a.pending;
     a.input?.releaseAll();this.cancel();
     this.closing=null;
     a.screenTo('load');$('#load p').textContent='Готовим инструменты';
-    await this.prepare();
+    const c=a.business.car,extra=c.active;
+    const scene=await (extra?this.prepareLift():this.prepare());
     if(token!==a.pending)return;
+    this.scene=scene;this.extra=extra;
     a.s.effects.hide=true;a.s.cabin.replay=false;a.s.cabin.still=false;
     a.s.U.uPolish.value=0;a.s.U.uMode.value=1;
-    this.car=a.g.spec;
-    this.work=a.business.car.service;
+    this.car=extra?{...a.g.spec,service:REPAIRS[extra].steps}:a.g.spec;
+    this.work=extra?c.orders[extra]:c.service;
     this.rect=null;
     a.screenTo('service');
     this.step(a.t);this.draw(a.t);
@@ -88086,9 +88319,14 @@ class Mechanic{
   state(){
     if(!this.task||!(this.a.screen==='service'||(!$('#overlay').hidden&&this.a.ui.returnTo==='service')))return null;
     const s=this.scene;
-    return {job:this.job,index:this.idx,count:this.car.service.length,kind:this.task.kind,done:this.done,volume:this.volume,
+    return {job:this.job,repair:this.extra||null,index:this.idx,count:this.car.service.length,kind:this.task.kind,done:this.done,volume:this.volume,
       active:this.hand?.index??-1,progress:this.hand?.progress||0,settling:!!this.closing,
-      width:s.width,height:s.height,from:this.task.from,to:this.task.to};
+      width:s.width,height:s.height,from:this.origins(),to:this.task.to,path:this.task.path,area:this.task.area,hold:this.task.time};
+  }
+  origins(){
+    if(this.task.kind==='trace')return [sealPoint(this.task,this.volume)];
+    if(this.task.kind==='buff')return [this.work.cursor||this.task.from[0]];
+    return this.task.from;
   }
   point(e){
     const s=this.scene,r=this.rect;
@@ -88098,44 +88336,61 @@ class Mechanic{
     this.closing=null;this.hand=null;this.warn='';this.lastSound=0;
     this.idx=this.work.index;this.done=this.work.done;this.volume=this.work.volume;
     this.job=this.car.service[this.idx];
-    this.task=bayTask(this.car,this.work);this.started=t;
+    this.task=bayTask(this.car,this.work);this.entered=this.started=t;
     if(!this.task){
       const a=this.a;
+      if(this.extra){
+        const id=this.extra;
+        this.extra=null;
+        a.dealer.desk.finished(id);return;
+      }
       a.cine={yaw:this.car.show,pitch:this.car.elevation,zoom:1};
       a.audio.engine();a.buzz([20,62,38]);a.showcase(t,false,false);return;
     }
     const a=this.a,task=this.task,i=this.idx,total=this.car.service.length;
+    this.el.dataset.repair=this.extra||'';
+    this.el.dataset.kind=task.kind;
     this.el.innerHTML=`<div class="bayHead">
-      <div class="rackIcon">${icon('service')}</div>
-      <div class="rackTitle"><small>Сервис · ${this.car.engine} <b>${i+1} / ${total}</b></small>
+      <div class="rackIcon">${this.extra?partIcon(this.extra):icon('service')}</div>
+      <div class="rackTitle"><small>${this.extra?needTool(this.extra).name:'Сервис · '+this.car.engine} <b>${i+1} / ${total}</b></small>
         <strong role="status">${task.label}</strong></div>
         ${iconButton('menu','gear','Меню и настройки')}
       <div class="rackBar">${this.car.service.map((_,j)=>`<i class="${j<i?'docked':j===i?'on':''}"><b></b></i>`).join('')}</div>
     </div>
     <svg class="alignBay" aria-hidden="true" viewBox="0 0 430 560">${task.kind==='meter'?bayMeter(CFG.bay.green):''}
-      <g class="guides"></g><g class="bayPalm"><use href="#i-hand" width="46" height="46" x="-14" y="-3"/></g>
+      <g class="guides"></g><circle class="holdRing" r="36" pathLength="1" stroke-dasharray="0 1"></circle>
+      <g class="bayPalm"><use href="#i-hand" width="46" height="46" x="-14" y="-3"/></g>
     </svg>
     <div class="bayBottom">
       <div class="fillAmount" ${task.volume?'':'hidden'}><i></i><b></b></div>
       <div class="bayHint">${icon('hand')}<span>${task.hint}</span></div>
     </div>`;
-    this.meter=$('.needle');this.dial=$('.pressure');this.palm=$('.bayPalm');
+    this.meter=$('.needle');this.dial=$('.pressure');this.palm=$('.bayPalm');this.holdRing=$('.holdRing');
     this.hint=$('.bayHint span');this.bar=$('.rackBar .on b');this.amount=$('.fillAmount');
     this.guides();this.layout();this.sync(t);a.log('event','service',{car:a.g.num,job:this.job,index:i});
   }
   guides(){
     const task=this.task;
     this.next=task.from.findIndex((_,i)=>!(this.done&(1<<i)));
+    if(task.kind==='buff'){$('.guides').innerHTML='';return;}
+    if(task.kind==='trace'){
+      const path=task.path,n=Math.floor(this.volume*(path.length-1));
+      const [x,y]=sealPoint(task,this.volume);
+      $('.guides').innerHTML=`<path class="bayPath" d="M${x} ${y}L${path.slice(n+1).join(' ')}"/>
+        <circle class="bayTarget" cx="${x}" cy="${y}" r="32"/>`;
+      return;
+    }
     $('.guides').innerHTML=task.from.map(([x,y],i)=>{
       if(this.done&(1<<i)){
-        const [u,v]=task.to[i];
+        const [u,v]=task.to?.[i]||[x,y];
         return `<g transform="translate(${u} ${v})"><circle r="19" fill="#064c44" stroke="#95ffe4"/><use href="#i-check" width="25" height="25" x="-12" y="-12" stroke="#a1ffd4"/></g>`;
       }
       const [u,v]=task.to?.[i]||[x,y],angle=Math.atan2(v-y,u-x)*180/Math.PI;
       const path=task.kind==='turn'?`M${x} ${y} Q215 356 ${u} ${v}`:`M${x} ${y}L${u} ${v}`;
       const arrow=task.to?`<path d="${path}" class="bayPath"/>
         <path d="M-17-10L0 0l-17 10" class="bayTip" transform="translate(${u} ${v}) rotate(${task.kind==='turn'?-42:angle})"/>`:'';
-      return `<g data-handle="${i}">${arrow}<circle class="bayTarget" cx="${x}" cy="${y}" r="${task.from.length>1?34:39}"/></g>`;
+      const radius=task.kind==='press'&&task.from.length>1?24:task.from.length>1?34:39;
+      return `<g data-handle="${i}">${arrow}<circle class="bayTarget" cx="${x}" cy="${y}" r="${radius}"/></g>`;
     }).join('');
   }
   layout(){
@@ -88147,6 +88402,7 @@ class Mechanic{
     if(this.hand||this.closing||this.a.screen!=='service')return false;
     const a=this.a,t=a.t,h=grabPart(this.car,this.work,x,y,t);
     if(!h){this.started=t;this.nudge(t,'Начни с отметки');return false;}
+    if(this.task.kind==='buff')h.gain=1.55*a.save.sensitivity;
     this.warn='';this.hand=h;h.id=id;this.x=x;this.y=y;this.clickAt=0;this.lastSound=-Infinity;
     a.audio.click();a.buzz(7);this.el.classList.add('engaged');
     this.sync(t);a.log('input','grab',{job:this.job,part:h.index});return true;
@@ -88157,7 +88413,7 @@ class Mechanic{
     if(!down){if(this.hand?.id==='key')this.advance(this.a.t,true);return;}
     if(e.repeat||this.hand)return;
     const j=this.next;
-    this.grab('key',...this.task.from[j]);
+    this.grab('key',...this.origins()[j]);
   }
   nudge(t,txt){
     this.warn=txt;this.warnAt=t+1500;
@@ -88170,6 +88426,14 @@ class Mechanic{
       const [u,v]=task.to[h.index],f=clamp((t-h.at)/545);
       this.x=h.x+(u-h.x)*f;this.y=h.y+(v-h.y)*f;
     }
+    if(h.id==='key'&&task.kind==='trace'){
+      [this.x,this.y]=sealPoint(task,clamp(h.start+(t-h.at)/2400));
+    }
+    if(h.id==='key'&&task.kind==='buff'){
+      const [u,v,w,d]=task.area,phase=(t-h.at)/490;
+      this.x=h.x+w*Math.sin(phase*Math.PI)/h.gain;
+      this.y=h.y+d*Math.sin(phase*1.17)/h.gain;
+    }
     const val=movePart(this.car,this.work,h,this.x,this.y,t,release);
     if(!val)return;
     const fitted=val==='fitted',end=val==='next'||val==='complete';
@@ -88180,6 +88444,7 @@ class Mechanic{
     if(t>this.lastSound+104){
       if(task.kind==='pour'&&h.progress>.33)a.audio.fluid(h.progress);
       if(task.kind==='meter'&&h.progress<1)a.audio.pump(h.progress);
+      if(task.kind==='press'||task.kind==='buff'||task.kind==='trace')a.audio.workshop(this.job,task.kind,h.progress);
       this.lastSound=t;
     }
     if(val==='moving'){this.sync(t);return;}
@@ -88190,14 +88455,21 @@ class Mechanic{
       if(fitted)this.guides();
       else{
         const drain=this.job==='drain';
-        this.closing={at:t,ms:drain?CFG.bay.drainMs:CFG.bay.settleMs,measured:task.kind==='meter'?this.pressure(t-h.at):0};
+        const ms=drain?CFG.bay.drainMs:this.extra&&val==='complete'?CFG.bay.finishMs:CFG.bay.settleMs;
+        this.closing={at:t,ms,measured:task.kind==='meter'?this.pressure(t-h.at):0};
         if(drain)for(let j=0;j<7;j++)a.audio.fluid(1-j*.076,j*.141);
-        if(val==='complete')readyForSale(a.business);
+        if(val==='complete'&&this.extra){
+          a.business.car.active=null;
+          if(this.extra==='belt'||this.extra==='radiator')a.audio.engine();
+          else a.audio.chime(1);
+        }else if(val==='complete')readyForSale(a.business);
         else a.audio.chime(1);
       }
       a.log('event','fitted',{job:this.job,part:h.index});
     }else{
-      const warning=task.kind==='meter'?(h.progress>CFG.bay.green[1]?'Передержал! Попробуй ещё раз':'Чуть дольше. До зелёной метки'):
+      if(task.kind==='trace')this.guides();
+      const warning=task.kind==='press'?'Удерживай до конца':task.kind==='buff'?'Продолжай полировать':task.kind==='trace'?'Продолжи от конца полосы':
+        task.kind==='meter'?(h.progress>CFG.bay.green[1]?'Передержал! Попробуй ещё раз':'Чуть дольше. До зелёной метки'):
         task.kind==='pour'?(this.volume?'Продолжай наливать':'Наклони сильнее и держи'):'Проведи по стрелке до конца';
       this.nudge(t,warning);
     }
@@ -88208,7 +88480,7 @@ class Mechanic{
   }
   cancel(){
     if(this.hand){
-      this.release();this.started=this.a.t;this.a.dealer.store();this.sync(this.started);
+      this.release();this.started=this.a.t;this.a.dealer.store();if(this.task.kind==='trace')this.guides();this.sync(this.started);
     }
   }
   pressure(dt){return clamp(dt/CFG.bay.pumpMs);}
@@ -88221,6 +88493,7 @@ class Mechanic{
       const f=c?c.measured:p,[lo,hi]=CFG.bay.green;
       this.meter.setAttribute('transform',`rotate(${180*(1.22*f-.11)} 215 231)`);
       this.dial.textContent=Math.round(12+28*f)+' PSI';
+      if(this.extra==='air')this.dial.closest('.tyreMeter').style.opacity=c?1-clamp((t-c.at)/365):1;
       if(h&&p>=lo){
         const hit=p<=hi;
         if(hit&&!h.green){this.a.buzz(21);this.a.audio.blip(694,860,.061,.14);h.green=true;}
@@ -88233,7 +88506,18 @@ class Mechanic{
       this.amount.firstElementChild.style.transform='scaleX('+fraction+')';
       if(h&&p>.33)label='Держи канистру под наклоном';
     }
-    if(c){label=this.job==='drain'?'Сливаем масло…':this.idx===this.car.service.length-1?'Заводим мотор!':'Готово!';mood='done';}
+    if(task.kind==='press'&&h){
+      const [x,y]=task.from[h.index];
+      this.holdRing.setAttribute('transform',`translate(${x} ${y}) rotate(-90)`);
+      this.holdRing.setAttribute('stroke-dasharray',p+' 1');
+      label='Держи до заполнения кольца';
+    }
+    if(task.kind==='buff'||task.kind==='trace'){
+      fraction=this.volume;
+      if(h)label=(task.kind==='buff'?'Полировка':'Герметик')+' · '+Math.floor(100*fraction)+'%';
+    }
+    if(c){label=this.extra?(this.idx===this.car.service.length-1?'Готово! '+delta(REPAIRS[this.extra].value-REPAIRS[this.extra].part):'Готово!'):
+      this.job==='drain'?'Сливаем масло…':this.idx===this.car.service.length-1?'Заводим мотор!':'Готово!';mood='done';}
     if(this.hint.textContent!==label)this.hint.textContent=label;
     if(el.dataset.mood!==mood)el.dataset.mood=mood;
     el.classList.toggle('seated',!!c);
@@ -88242,8 +88526,10 @@ class Mechanic{
     if(c||h)return;
     const elapsed=(t-this.started)%CFG.bay.hintMs;
     const f=reduceMotion?0:smooth(clamp((elapsed-320)/920)),i=this.next;
-    const [x,y]=task.from[i],[u,v]=task.to?.[i]||task.from[i];
-    const handX=x+(u-x)*f,handY=y+(v-y)*f+(task.kind==='turn'?226*(1-f)*f:0);
+    const [x,y]=this.origins()[i],[u,v]=task.to?.[i]||[x,y];
+    let handX=x+(u-x)*f,handY=y+(v-y)*f+(task.kind==='turn'?226*(1-f)*f:0);
+    if(task.kind==='trace')[handX,handY]=sealPoint(task,this.volume+f*Math.min(.25,1-this.volume));
+    if(task.kind==='buff'){handX=215+92*Math.sin(f*6.28);handY=task.area[1]+35*Math.cos(f*6.28);}
     this.palm.setAttribute('transform',`translate(${handX} ${handY}) rotate(-17)`);
     this.palm.style.opacity=reduceMotion?.9:Math.min(clamp(elapsed/259),clamp((1940-elapsed)/410));
   }
@@ -88257,6 +88543,554 @@ class Mechanic{
     const r=this.rect,can=this.a.s.canvas;
     if(!r||r.width!==can.clientWidth||r.height!==can.clientHeight)this.layout();
     this.sync(t);this.scene.draw(this,t);
+  }
+}
+
+;
+// src/lift.js
+'use strict';
+// A single close-up stage for the tool wall and mechanical work. Light bands
+// are reflected in the local normals so rotating metal catches moving glints.
+const LIFT_VS=`
+attribute vec4 aPigment,aFinish;
+varying vec3 vLocal,vP,vN,vCol;
+varying vec4 vState;
+uniform vec4 anim;
+void main(){
+  vLocal=position;
+  vec4 p=modelMatrix*vec4(position,1.);
+  vState=vec4(aFinish.xy*255.,aFinish.zw);
+  if(abs(vState.x-31.)<.1&&anim.w>0.){
+    float low=smoothstep(.71,1.,-position.y/169.);
+    p.y+=low*anim.w*24.;
+    p.x+=sign(position.x)*low*anim.w*9.;
+  }
+  vP=p.xyz;
+  vN=normalMatrix*normal;vCol=aPigment.rgb;
+  gl_Position=projectionMatrix*viewMatrix*p;
+}`;
+const LIFT_FS=`
+uniform sampler2D environment;
+uniform sampler2D polish;
+uniform vec3 paint;
+uniform vec4 anim,shade,polishRect,lens;
+uniform float time;
+uniform float preview;
+varying vec3 vLocal,vP,vN,vCol;
+varying vec4 vState;
+float hash(vec2 p){
+  vec3 p3=fract(p.xyx*vec3(.11369,.13787,.12851));
+  p3+=dot(p3,p3.yzx+19.19);
+  return fract((p3.x+p3.y)*p3.z);
+}
+float noise(vec2 p){
+  vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);
+  return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),f.x),f.y);
+}
+float stripe(float x,float centre,float width,float feather){
+  return 1.-smoothstep(width,width+feather,abs(x-centre));
+}
+vec3 sky(vec3 r){
+  vec2 uv=vec2(.445+r.x*.44,.56+r.y*.32);
+  vec3 spot=texture2D(environment,uv,3.).rgb;
+  vec3 col=mix(vec3(.033,.07,.111),vec3(.46,.64,.78),smoothstep(-.26,.51,r.y));
+  col+=smoothstep(.38,.94,-r.y)*vec3(.41,.236,.13);
+  float q=r.y+.22*r.x;
+  col+=vec3(.83,.93,1.)*stripe(q,.46,.045,.04);
+  col+=vec3(.81,.97,1.)*stripe(q,.61,.008,.02);
+  col+=vec3(1.,.75,.48)*stripe(r.x-.22*r.y,-.73,.049,.05);
+  col+=vec3(.32,.68,.78)*stripe(r.x-.04*r.y,.85,.042,.08);
+  return col*.81+spot*vec3(.49,.39,.33);
+}
+void main(){
+  float type=floor(vState.x+.5),ao=vState.z,sun=vState.w;
+  float radius=0.;
+  if(lens.z>0.){
+    radius=length(gl_FragCoord.xy-lens.xy)/lens.z;
+    if(radius>1.)discard;
+  }
+  vec2 at=vec2(vP.x,-vP.y);
+  vec3 N=normalize(vN);
+  if(N.z<0.)N=-N;
+  vec3 V=normalize(vec3((215.-vP.x)*.0011,(-245.-vP.y)*.00104,1.));
+  vec3 K=normalize(vec3(-.54,.69,.79));
+  vec3 B=normalize(vec3(.86,-.1,.37));
+  float grain=fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711,.005837))))-.5;
+  float polishable=0.,coat=0.,alpha=1.;
+  vec3 col=type==24.?paint:vCol;
+  vec3 light=vec3(0.);
+  if(type==41.){
+    vec2 g=fract(at*mat2(.042,.042,.042,-.042));
+    col*=.47+.19*smoothstep(.12,.22,abs(g.x-.5))*smoothstep(.12,.22,abs(g.y-.5));
+  }
+  if(type==42.){
+    vec2 cell=fract(vLocal.xy/13.8)-.5;
+    float hole=smoothstep(.134,.184,length(cell));
+    col+=.22*stripe(length(cell+vec2(0.,-.025)),.17,.003,.035);
+    col*=.19+.81*hole;
+  }
+  if(type==43.){
+    vec2 cell=abs(fract(vLocal.xy/vec2(8.,4.))-.5);
+    col=mix(vec3(.055,.108,.13),col,smoothstep(.32,.49,cell.x)+.43*smoothstep(.24,.49,cell.y));
+    if(anim.x>1.5)col*=mix(vec3(.49,.29,.12),vec3(1.),noise(vLocal.xy*.038));
+  }
+  if(type==32.||type==34.){
+    float dist=length(vLocal.xy);
+    col*=.88+.055*sin(dist*2.9)+.064*grain;
+    if(type==34.){
+      float g=noise(vLocal.xy*.027)*.5+noise(vLocal.xy*.34)*.32+.18*grain;
+      col=mix(vec3(.23,.135,.11),vec3(.92,.5,.18),g);
+      col*=.79+.18*sin(dist*.62)+.07*cos(dist*2.8);
+    }
+  }
+  if(type==31.){
+    float dist=length(vLocal.xy),a=atan(vLocal.y,vLocal.x);
+    float tire=sin(a*97.+3.*dist*.08);
+    if(dist>160.)col*=.61+.62*smoothstep(-.84,-.46,tire);
+    col*=.89+.065*cos(dist*.9)+.28*grain;
+  }
+  if(type==45.)col*=.68+.37*sin(vLocal.z*1.1+time);
+  if(type==37.||type==39.){
+    vec2 p=(at-polishRect.xy)/polishRect.zw;
+    if(anim.x>.5&&anim.x<1.5){
+      polishable=1.;
+      coat=1.-texture2D(polish,clamp(.5+.5*p,.0,1.)).r;
+    }
+    if(type==37.){
+      vec2 uv=vLocal.xy;
+      float ring=length(uv);
+      float flutes=sin(uv.x*1.36);
+      float grad=sin(uv.y*.39+.51*flutes);
+      float lensWave=.5+.5*sin(ring*.64);
+      N=normalize(N+vec3(.063*flutes,.056*grad,0.)*(1.-coat));
+      float spark=pow(max(0.,1.-ring/95.),2.5);
+      float fan=.5+.44*cos(atan(uv.y,uv.x)*39.);
+      col=mix(vec3(.145,.26,.33),vec3(.7,.82,.87),
+        .49+.22*flutes+.1*grad+.097*lensWave+.17*fan);
+      if(anim.x>1.5)col*=vec3(.43,.45,.5);
+      float live=.53*anim.y;
+      light=(vec3(.65,.46,.26)*spark+vec3(1.,.93,.74)*(.41+.24*lensWave+.16*fan))*live;
+      light+=vec3(1.,.82,.47)*stripe(ring,91.,1.4,5.)*live;
+      light+=vec3(1.,.98,.83)*stripe(ring,97.,1.7,2.4)*live;
+      light+=vec3(.9,.93,.97)*stripe(ring,19.,1.,2.)*.43;
+      col*=.76+.24*smoothstep(12.,17.,ring);
+    }
+  }
+  float nv=clamp(dot(N,V),0.,1.),fres=pow(1.-nv,3.);
+  vec3 R=reflect(-V,N),E=sky(R);
+  float metal=type==1.||type==35.||type==39.?1.:type==6.||type==32.?.65:0.;
+  float rubber=type==2.||type==31.||type==45.?1.:0.;
+  float dull=type==5.||type==34.||type==41.||type==42.?1.:rubber;
+  float spec=pow(max(0.,dot(R,K)),mix(68.,15.,metal));
+  float sheen=pow(max(0.,dot(R,B)),33.);
+  float lampA=stripe(R.y+R.x*.26,.48,.021,.063);
+  float lampB=stripe(R.x+R.y*.07,-.52,.04,.05);
+  vec3 cold=vec3(.69,.85,1.),warm=vec3(1.,.91,.735);
+  float lightMask=.24+.76*sun;
+  vec3 ambience=(.41+.13*N.y)*cold+.06;
+  vec3 direct=warm*(.34+.42*lightMask)*max(0.,dot(K,N));
+  vec3 fill=vec3(.34,.66,.92)*.27*max(0.,dot(B,N));
+  vec3 colour=col*(ambience+direct+fill)*(.28+.72*ao);
+  float gloss=(.11+.17*lightMask+.56*metal)*(1.-dull*.83);
+  vec3 reflection=E;
+  if(type==35.||type==39.)reflection=sky(normalize(R+vec3((vLocal.x-6.)*.002,vLocal.y*.004,0.)));
+  colour=mix(colour,reflection*col*.93*(.62+ao*.55)+col*.15,metal*.82);
+  colour+=gloss*(warm*spec+vec3(.7,.84,1.)*sheen+lampA*cold*.76+lampB*warm*.43);
+  colour+=fres*(.22+.27*metal+.21*sun)*(1.-.49*dull)*E;
+  if(type==24.||type==36.){
+    colour+=.126*E+vec3(.1,.04,.009)*lightMask;
+    float ramp=vLocal.x+.46*vLocal.y;
+    colour+=vec3(.13,.151,.194)*(stripe(ramp,76.,23.,13.)+.46*stripe(ramp,41.,3.,5.))*(.33+.67*nv);
+  }
+  if(type==38.){
+    float p=vLocal.x*.0054-vLocal.y*.0035;
+    vec3 surface=texture2D(environment,vec2(.54+vLocal.x*.0012,.59+vLocal.y*.0011),1.6).rgb;
+    float band=stripe(p,-.47,.104,.022)*.34+stripe(p,-.31,.014,.009)*.39;
+    band+=stripe(p,.712,.19,.021)*.15;
+    colour=vec3(.034,.254,.362)+surface*.44+band*vec3(.67,.87,.94);
+    colour+=.1*E+.073*stripe(vLocal.y,94.,3.,14.);
+    alpha=.43+band+.19*smoothstep(-106.,114.,vLocal.y);
+  }
+  if(type==4.)colour=col*1.19;
+  if(type==44.)colour=col*(.83+.28*sin(vLocal.y*1.3))+vec3(.31,.09,.0);
+  if(type==40.)colour=vec3(.84,.94,.98);
+  if(polishable>.0){
+    float f=noise(vLocal.xy*.039)*.42+noise(vLocal.xy*.139)*.32+.22*grain;
+    vec3 grime=mix(vec3(.44,.392,.237),vec3(1.,.87,.49),f);
+    if(type==39.)grime=mix(vec3(.17,.072,.062),vec3(.91,.408,.092),f*1.52);
+    else grime=mix(grime,colour,.21);
+    colour=mix(colour,grime,clamp(coat*(.97+.1*grain),0.,1.));
+  }
+  colour+=light;
+  if(shade.z>0.&&vP.z<shade.w){
+    float dist=length((at-shade.xy)*vec2(.84,1.))/shade.z;
+    colour*=.49+.51*smoothstep(.38,1.14,dist);
+  }
+  if(preview>.5){
+    float falloff=smoothstep(108.,265.,abs(at.x-215.));
+    colour*=1.-.35*falloff;
+    colour+=vec3(.34,.72,.84)*.21*exp(-abs(at.y-118.)*.022);
+    if(preview>1.5)colour=mix(vec3(.042,.077,.106),vec3(.16,.27,.32),dot(colour,vec3(.22,.62,.16)));
+  }else{
+    vec2 centre=(at-vec2(215.,269.))*vec2(.95,.74);
+    colour*=1.-.51*smoothstep(139.,411.,length(centre));
+  }
+  colour+=vec3(1.,.85,.54)*.35*anim.z*stripe(at.x+at.y*.36,anim.z*820.-75.,4.,54.);
+  colour+=grain*(.008+.025*rubber+.011*metal);
+  if(lens.z>0.){
+    colour*=1.-.56*smoothstep(.72,.966,radius);
+    colour=mix(colour,vec3(.034,.12,.17),smoothstep(.903,.928,radius));
+    vec3 line=mix(vec3(1.,.693,.218),vec3(.31,1.,.782),lens.w);
+    colour+=line*stripe(radius,.943,.009,.011)+vec3(.52,.63,.74)*stripe(radius,.986,.006,.007);
+  }
+  gl_FragColor=vec4(colour,alpha);
+}`;
+
+// Inspection and service use the car renderer. Each rigid part has a range in
+// one shared index buffer. Cloned meshes reuse geometry even for repeated nuts.
+class LiftScene{
+  constructor(a,geo){
+    this.a=a;this.scene=new T.Scene();
+    this.cam=new T.OrthographicCamera(-1,1,1,-1,1,2950);
+    this.cam.position.z=1550;
+    const c=CFG.bay;
+    const mask=this.mask=new T.DataTexture(new Uint8Array(c.cols*c.rows),c.cols,c.rows,T.RedFormat);
+    mask.magFilter=mask.minFilter=T.LinearFilter;
+    mask.needsUpdate=true;
+    const U=this.U=asUniforms({environment:a.s.U.uSky.value,polish:mask,paint:V3(),time:0,
+      shade:new T.Vector4(),anim:new T.Vector4(),polishRect:new T.Vector4(0,0,1,1),preview:0,lens:new T.Vector4(0,0,0,0)});
+    const options={side:T.DoubleSide};
+    this.surface=materials(U,LIFT_VS,LIFT_FS,options);
+    this.pane=materials(U,LIFT_VS,LIFT_FS,{...options,transparent:true,depthWrite:false,forceSinglePass:true});
+    this.shadowU={...U,preview:{value:2}};
+    this.shadowMat=materials(this.shadowU,LIFT_VS,LIFT_FS,options);
+    this.parts={};this.free={};this.shown=[];
+    const xyz=geo.attributes.position.array,props=geo.attributes.aFinish.array;
+    for(let i=0,j=0;i<props.length;i+=4,j+=3){
+      const id=props[i+1];
+      xyz[j]=xyz[j]*400-(id%10)*1200;
+      xyz[j+1]=xyz[j+1]*400-Math.floor(id/10)*2000;
+      xyz[j+2]*=400;
+    }
+    const idx=geo.index.array;
+    for(let i=0;i<idx.length;){
+      const start=i,id=props[4*idx[i]+1],key=geo.userData.pieces[id];
+      while(i<idx.length&&props[4*idx[i]+1]===id)i+=3;
+      const shape=new T.BufferGeometry();
+      for(const [name,attr] of Object.entries(geo.attributes))shape.setAttribute(name,attr);
+      shape.setIndex(geo.index);shape.setDrawRange(start,i-start);
+      this.parts[key]=shape;this.free[key]=[];
+    }
+  }
+  fit(){return BayScene.prototype.fit.call(this);}
+  begin(t){
+    const U=this.U;
+    while(this.shown.length){
+      const p=this.shown.pop();
+      p.visible=false;this.free[p.name].push(p);
+    }
+    U.time.value=t*.001;U.anim.value.set(0,0,0,0);U.shade.value.set(0,0,0,0);U.preview.value=0;
+    if(this.lastCar!==this.a.g.spec){
+      this.lastCar=this.a.g.spec;
+      const color=new T.Color(this.lastCar.color).convertLinearToSRGB();
+      U.paint.value.set(color.r,color.g,color.b);
+    }
+  }
+  part(key,x=0,y=0,z=0,r=0,scale=1,tilt=0,turn=0,ghost=false){
+    const pool=this.free[key];
+    let mesh=pool.pop();
+    if(!mesh){
+      mesh=new T.Mesh(this.parts[key],this.surface);
+      mesh.name=key;mesh.frustumCulled=false;this.scene.add(mesh);
+    }
+    mesh.material=key==='window'?this.pane:ghost?this.shadowMat:this.surface;
+    mesh.visible=true;this.shown.push(mesh);
+    mesh.position.set(x,-y,z);mesh.rotation.set(tilt,turn,r,'ZXY');mesh.scale.setScalar(scale);
+    return mesh;
+  }
+  finish(){
+    const r=this.a.s.renderer;
+    r.info.reset();r.setRenderTarget(null);r.clear();r.render(this.scene,this.cam);
+  }
+  shadow(x,y,r,z){this.U.shade.value.set(x+4,y+11,r,z);}
+  // Look through the hood or wheel using the same rigid parts as the repair.
+  // Scissor in the main context. No second canvas, captured image or target.
+  diagnose(t,desk){
+    if(!desk.lens||!desk.viewport||this.a.input?.viewHeld)return;
+    const show=reduceMotion?1:smooth(clamp((t-desk.lens.at-288)/347));
+    if(show<.14)return;
+    this.begin(t);
+    const {w,h,centre,space}=desk.viewport,id=desk.id,c=desk.source;
+    const r=this.a.s.renderer,cam=this.cam,canvas=r.domElement;
+    const x=canvas.width*.5,y=canvas.height*(1-(centre+9)/h);
+    const radius=Math.round(Math.min(w*.323,space*.354)*canvas.width/w*show);
+    const done=repaired(c,id);
+    this.U.lens.value.set(x,y,radius,+done);
+    if(id==='brake'){
+      this.part('wheelBay');this.part('hub',215,261);
+      this.part(done?'disc':'oldDisc',215,261,8);
+      this.part('caliper',319,261,65);
+    }else{
+      this.part('block');
+      if(id==='belt'){
+        const rot=done&&!reduceMotion?t*.012:0;
+        this.part('pulley',215,169,77,rot);
+        for(const x of [121,309])this.part('pulley',x,319,77,rot*1.16,.86);
+        this.part('driveBelt',215,259,83);
+        if(!done)this.part('beltScars',215,259,83);
+      }else{
+        this.part('fanFrame');this.part('fan',215,272,99,done?t*.012:0);
+        this.U.anim.value.x=done?0:2;
+        this.part('radiator',215,273,120);
+        if(!done)this.part('leak',215,273,151);
+        for(let i=0;i<2;i++)this.part('radHose',86+258*i,155,169,i?.09:-.07);
+      }
+    }
+    const span=id==='radiator'?238:194;
+    cam.left=215-span;cam.right=215+span;cam.top=span-259;cam.bottom=-259-span;
+    cam.updateProjectionMatrix();
+    r.setViewport(x-radius,y-radius,radius*2,radius*2);
+    r.setScissor(x-radius,y-radius,radius*2,radius*2);r.setScissorTest(true);
+    try{r.clearDepth();r.render(this.scene,cam);}
+    finally{
+      this.U.lens.value.z=0;
+      r.setViewport(0,0,canvas.width,canvas.height);r.setScissorTest(false);
+    }
+  }
+  wall(t,desk){
+    this.begin(t);
+    const {w,h,centre,space}=desk.viewport;
+    const cam=this.cam,scale=Math.min(w/439,space/343);
+    this.width=w/scale;this.height=h/scale;
+    cam.left=215-this.width*.5;cam.right=cam.left+this.width;
+    cam.top=centre/scale-261;cam.bottom=cam.top-this.height;
+    cam.updateProjectionMatrix();
+    const s=desk.line,level=this.a.business.tools[s];
+    this.U.preview.value=1;
+    const tick=desk.purchasedLine===s&&!reduceMotion?clamp((t-(desk.purchasedAt??-5000))/845):1;
+    this.U.anim.value.z=tick<1?tick:0;
+    this.part('wall');
+    // [geometry, scale, roll, pitch, yaw, horizontal shift, vertical shift].
+    const slots=[
+      [['compressor',.657,-.146,.21,.23,13,-38],['driver',.78,.074,-.07,-.41,16,-44],['torque',.52,.46,.12,-.25,0,1]],
+      [['polishBottle',.92,-.13,.13,.26,0,10],['suction',.91,.21,-.86,.42,2,6],['polisher',.786,.23,-.27,-.29,3,-42]],
+      [['injector',.81,.44,1.08,-.42,-4,-27],['frame',.66,-1.23,.1,.4,0,3]],
+      [['key',.85,-.33,.16,.26,24,-64],['tensioner',.828,.25,.21,-.19,-24,-61],['pliers',1.06,-.24,.15,.23,15,-58]]
+    ][s];
+    for(let i=0;i<slots.length;i++){
+      const [key,base,roll,pitch,yaw,x,y]=slots[i],cx=215+135*(i-(slots.length-1)*.5),cy=253;
+      const bounce=i===level-1?Math.sin(tick*Math.PI)*.17:0;
+      const dy=i===level-1&&!reduceMotion?Math.sin(t*.002)*2:0;
+      const ghost=i>level;
+      this.part('holder',cx,cy);
+      const q=this.part(i===level?'tagNext':'tag',cx,cy+112,15,0,ghost?.63:.94,0,0,ghost);
+      q.scale.y=ghost?.77:1.04;
+      const spin=i===level&&!reduceMotion?.15*Math.sin(t*.0016):0;
+      this.part(key,cx+x,cy+y+dy,52+40*bounce,roll+bounce,base*(1+bounce),pitch,yaw+spin,ghost);
+      if(key==='polisher')this.part('padTool',cx+x,cy+y+dy,49,roll,.8,pitch,yaw+spin,ghost);
+    }
+    this.finish();
+  }
+  draw(b,t){
+    this.begin(t);
+    const key=b.job,closing=b.closing,h=b.hand;
+    const f=closing?clamp((t-closing.at)/closing.ms):0;
+    const q=smooth(f),bounce=Math.sin(f*Math.PI);
+    const done=i=>!!(b.done&(1<<i));
+    const step=i=>done(i)?1:h?.index===i?h.progress:0;
+    const p=step(0),arc=Math.sin(p*Math.PI);
+    const U=this.U,fx=U.anim.value;
+    if(closing&&b.idx===b.car.service.length-1)fx.z=f;
+    if(['air','wheel','brake'].includes(b.extra)){
+      this.wheels(b,t,key,h,step,p,q,arc,bounce);
+    }else if(['fog','lamp','chrome'].includes(b.extra)){
+      this.headlight(b,t,key,h,step,p,q,arc,bounce);
+    }else if(['chip','glass'].includes(b.extra)){
+      this.glazing(b,t,key,h,step,p,q,arc,bounce);
+    }else{
+      this.motor(b,t,key,h,step,p,q,arc,bounce);
+    }
+    this.finish();
+  }
+  wheels(b,t,key,h,step,p,q,arc,bounce){
+    const from=TASKS.loosen.from,brake=b.extra==='brake';
+    const nail=key==='nail',air=key==='inflate',first=key==='loosen',loose=key==='wheelOff',last=key==='tighten';
+    const pull=loose?p:1-p;
+    const rise=(first||last||air||nail)?0:pull*188+(loose?365*q:0);
+    const z=80+55*pull;
+    const x=215,y=261;
+    const axleY=nail?567:y,scaleHub=nail?2.16:1;
+    this.part('wheelBay',215-215*scaleHub,nail?567-y*scaleHub:0,0,0,scaleHub);
+    this.part('hub',x,axleY,0,0,scaleHub);
+    if(!brake){
+      this.part('disc',x,axleY,-3,0,scaleHub);
+      this.part('caliper',x+104*scaleHub,axleY,11,0,scaleHub);
+      const cy=nail?567:air?256:y+rise+3*bounce;
+      const scale=nail?2.16:air?1.06:first||last?1:1+.16*pull;
+      const tilt=nail?-.18:-.22*arc,rot=loose?-.17*q:0;
+      const tiny=air?clamp((h?.progress||0)/.74):0;
+      if(air)this.U.anim.value.w=b.closing?0:1-tiny;
+      this.part('tyre',x,cy,z,rot,scale,tilt,0);
+      if(first||loose)this.part('damage',x,cy,z,rot,scale,tilt);
+      if(first||last||air||nail){
+        const idx=last?Math.min(4,Math.floor(p*5)):h?.index;
+        const order=[0,2,4,1,3];
+        for(let i=0;i<5;i++){
+          const [u,v]=from[i];
+          const k=first?step(i):last?1-clamp(p*5-order.indexOf(i)):0;
+          if(k<1){
+            this.part('lug',x+(u-x)*scale,cy+(v-y)*scale-k*22,z+24+42*k,k*6.28,scale*(1+.58*k));
+          }
+        }
+        if(first&&h||last){
+          const [u,v]=from[last?order[idx]:idx];
+          let ax=u,ay=v;
+          if(last&&h&&idx>0){
+            const r=smooth(clamp((p*5-idx)*4));
+            const [dx,dy]=from[order[idx-1]];
+            ax=dx+(u-dx)*r;ay=dy+(v-dy)*r;
+          }
+          const jitter=h&&!reduceMotion?Math.sin(t*.14)*1.6:0;
+          const yy=ay+(last?260*q:0);
+          this.part('driver',ax+jitter,yy,135,ax<215?.32:-.32,.93,-.33,ax<215?.21:-.21);
+          this.shadow(ax,yy+22,61,134);
+        }
+      }
+      if(nail){
+        const y0=224-138*p-250*q;
+        this.part('nail',215,y0,133+26*p,-.15*p);
+        this.part('pliers',214,y0,190+25*p,.26-.25*arc,.96,-.24,-.26);
+        this.shadow(215,y0+53,63,181);
+      }else if(air){
+        this.part('inflator',234,423+312*q,176,-.081,1.04,-.136,.055);
+        this.shadow(220,424+312*q,68,174);
+      }
+    }else{
+      const moving=key==='rotorOff',on=key==='rotorOn',pads=key==='pads';
+      const advance=key==='caliper'?p:1;
+      const cy=y+(moving?172*p+375*q:on?172*(1-p)+bounce*3:0);
+      this.part(moving||key==='caliper'?'oldDisc':'disc',x,cy,9+(moving?p:on?1-p:0)*77,arc*.32,1+(moving?p:on?1-p:0)*.16,arc*.41);
+      if(pads){
+        for(let i=0;i<2;i++){
+          const k=step(i);
+          this.part('pad',242+98*i-(i?23:-17)*q,120+142*k,47,0,1,-.38*(1-k));
+        }
+      }
+      this.part('caliper',318+125*advance*(1-(pads?q:0)),y,65+12*advance,-.13*advance);
+      this.shadow(333+104*advance,y,82,64);
+    }
+  }
+  headlight(b,t,key,h,step,p,q,arc,bounce){
+    const fx=this.U.anim.value,trim=b.extra==='chrome',buff=b.task.kind==='buff';
+    const take=key==='lampOff',fit=key==='lampOn';
+    if(trim)this.part('trimBay');
+    else{
+      this.part('nose');this.part('socket',215,263);
+      const shift=take?p:fit?1-p:0,y=263+shift*173+(take?308*q:bounce*5);
+      const broken=key==='clips'||take;
+      const angle=.087*arc;
+      fx.x=broken?2:0;fx.y=fit?q:0;
+      this.part('lamp',215,y,114+54*shift,angle,1+.119*shift,-.23*arc);
+      if(broken)this.part('star',215,y,114+54*shift,angle,1+.119*shift,-.23*arc);
+      if(take||fit){
+        this.part('suction',215,y+269*(fit?q:0),168+57*shift,.16*arc,.97,-.226,.07);
+        this.shadow(215,y+8+269*(fit?q:0),74,166);
+      }
+      for(let j=0;j<2;j++){
+        const s=buff?0:key==='clips'?step(j):fit?1-q:1;
+        this.part('clip',99+232*j,311+79*s,144,0,.91);
+      }
+    }
+    if(!buff)return;
+    const [x,y]=b.work.cursor||b.task.from[0];
+    const rect=b.task.area;
+    this.U.polishRect.value.set(...rect);
+    if(!b.closing){
+      fx.x=1;
+      if(this.lastMask!==b.work||this.lastVolume!==b.volume){
+        const data=this.mask.image.data;
+        if(b.work.mask)data.set(b.work.mask);else data.fill(0);
+        this.mask.needsUpdate=true;
+        this.lastMask=b.work;this.lastVolume=b.volume;
+      }
+    }else fx.y=q;
+    const cy=y+636*smooth(clamp(q*1.6));
+    const top=trim?109:172;
+    const twist=x>215?-.35:.35;
+    this.part('padTool',x,cy,top, h?t*.017:0,1);
+    this.part('polisher',x,cy,top+22,twist,1,-.16,-.082);
+    this.part('powerCable',x,cy,top+22,twist,1,-.16,-.082);
+    this.shadow(x,cy+19,91,top-5);
+  }
+  glazing(b,t,key,h,step,p,q,arc,bounce){
+    this.part('windscreen');
+    const lift=key==='glassOff',fit=key==='glassOn',resin=key==='resin';
+    if(key==='seal'||fit){
+      const task=TASKS.seal;
+      const path=task.path,n=path.length-1,progress=fit||b.closing?1:b.volume;
+      for(let i=0;i<n;i++){
+        const [x,y]=path[i],[u,v]=path[i+1],f=clamp(progress*n-i);
+        if(!f)break;
+        const mesh=this.part('bead',x,y,87,Math.atan2(y-v,u-x));
+        mesh.scale.x=Math.hypot(u-x,v-y)*f;
+        this.part('beadEnd',x,y,87);
+      }
+      if(!fit){
+        const [x,y]=sealPoint(task,progress);
+        this.part('sealGun',x,y+q*374,94,x>268?-.58:.22,.91,-.21,.29);
+        this.shadow(x+24,y+31+q*374,63,92);
+      }
+    }
+    if(key!=='seal'){
+      const d=lift?p:fit?1-p:0,scale=1+.09*d;
+      const y=262-180*d-(lift?325*q:0)+4*bounce;
+      const z=91+68*d,tilt=.25*arc;
+      this.part('window',215,y,z,0,scale,tilt);
+      if(lift)this.part('windscreenCrack',176,y-2,z+12,0,scale,tilt);
+      if(resin){
+        for(let i=0;i<3;i++){
+          const [x,v]=b.task.from[i],k=step(i);
+          if(k<1)this.part('chipStar',x,v,z+13,1.84*i,1-k);
+        }
+        if(h){
+          const [x,v]=b.task.from[h.index];
+          this.part('injector',x,v,z+16,h.progress*3.48,.913,-.23,.24);
+          this.shadow(x,v,72,z+15);
+        }
+      }else{
+        this.part('frame',215,y+(fit?q*496:0),z+18,0,scale,tilt);
+        this.shadow(215,y+6+(fit?496*q:0),140,z+17);
+      }
+    }
+    this.part('wipers',0,0,108);
+  }
+  motor(b,t,key,h,step,p,q,arc,bounce){
+    this.part('block');
+    if(b.extra==='belt'){
+      const out=key==='beltOff',on=key==='beltOn',run=on&&b.closing;
+      const lift=out?p:on?1-p:0;
+      const y=259-176*lift-(out?360*q:0);
+      const rot=run&&!reduceMotion?(t-b.closing.at)*.024*smooth(clamp(q*1.78)):0;
+      this.part('pulley',215,169,77,rot);
+      for(const x of [121,309])this.part('pulley',x,319,77,rot*1.16,.86);
+      this.part('driveBelt',215,y,83+45*lift,.04*arc,1+.1*lift,-.21*arc);
+      if(!on)this.part('beltScars',215,y,83+45*lift,.04*arc,1+.1*lift,-.21*arc);
+      if(key==='tension'){
+        this.part('tensioner',215+320*q,169,127,1.026*(2*p-1));
+        this.shadow(215+320*q,177,73,125);
+      }
+    }else{
+      const off=key==='coolerOff',fit=key==='coolerOn';
+      const d=off?p:fit?1-p:0,cy=273-150*d-(off?429*q:0);
+      this.part('fanFrame');this.part('fan',215,272,99,fit?t*.014:0);
+      this.U.anim.value.x=fit?0:2;
+      this.part('radiator',215,cy,120+29*d,0,1+.08*d,-.21*arc);
+      if(!fit)this.part('leak',215,cy,151+29*d,0,1+.08*d,-.21*arc);
+      for(let j=0;j<2;j++){
+        const v=key==='hoses'?step(j):fit?1-q:1;
+        this.part('radHose',86+258*j,155-79*v,169+27*v,j?.09:-.07,1);
+      }
+    }
   }
 }
 
@@ -88364,9 +89198,272 @@ class Payout {
 }
 
 ;
+// src/badges.js
+'use strict';
+// Drawn at 48 units, so a phone-sized badge still has an identifiable
+// silhouette. The corner seal is independent of the part illustration.
+const PART_ART={
+  air:`<path fill="#1d334a" d="M6 38Q0 21 12 11Q28-1 39 15Q46 27 38 38L42 42H4Z"/>
+    <path d="M8 36Q21 27 37 36M10 19L7 24M35 17L39 23" stroke="#718fa6"/>
+    <ellipse cx="22" cy="24" rx="11" ry="10" fill="#709bb6" stroke="#e1f7ff"/>
+    <path d="M22 14V34M13 20L31 28M13 28L31 20" stroke="#d3eaf3" stroke-width="3"/>
+    <circle cx="22" cy="24" r="4" fill="#284966"/><path d="M32 9V31L26 25M32 31L38 25" stroke="#ffb02c" stroke-width="4"/>`,
+  wheel:`<circle cx="22" cy="25" r="20" fill="#233545"/><circle cx="22" cy="25" r="17" stroke="#4c667d" stroke-dasharray="3 4" stroke-width="3"/>
+    <path d="M10 26A12 12 0 1 1 29 35L23 34L19 37Q10 35 10 26" fill="#375873" stroke="#a9c5d6" stroke-width="3"/>
+    <path d="M22 25V14M22 25L12 21M22 25L32 21M22 25L15 34M22 25L29 32" stroke="#dae6e8" stroke-width="4"/>
+    <circle cx="22" cy="25" r="4" fill="#ef8538"/><path d="M33 26L26 31L30 33L26 42" stroke="#ffcf55" stroke-width="3"/>`,
+  brake:`<circle cx="21" cy="24" r="19" fill="#bdd2da"/><circle cx="21" cy="24" r="15" stroke="#687d89" stroke-dasharray="2 4" stroke-width="3"/>
+    <circle cx="21" cy="24" r="9" fill="#455975"/><circle cx="21" cy="24" r="4" fill="#a5cbce"/>
+    <path d="M29 9Q44 13 43 26L39 38L30 34L28 21L25 16Z" fill="#ff6540"/><path d="M35 18L38 30" stroke="#ffcba1" stroke-width="3"/>`,
+  fog:`<path d="M19 11Q41 5 41 25Q41 44 19 39Z" fill="#d5aa62"/><ellipse cx="19" cy="25" rx="10" ry="15" fill="#ffe8aa"/>
+    <ellipse cx="17" cy="25" rx="5" ry="11" fill="#ffbb4c" stroke="#fff4e1"/>
+    <path d="M2 14Q8 10 15 15T30 15M2 25Q8 20 15 25T30 25M2 35Q8 30 15 35T30 35" stroke="#c6ecff" stroke-width="3.6"/>`,
+  lamp:`<path d="M32 8L44 20V31L33 41H18V8Z" fill="#e88532"/><ellipse cx="19" cy="25" rx="16.5" ry="18.5" fill="#acced5"/>
+    <ellipse cx="19" cy="25" rx="13" ry="15" fill="#ffda59" stroke="#fff5c3"/>
+    <path d="M20 6L15 19L23 23L13 34L15 41M23 23L35 25M16 19L7 17" stroke="#18283c" stroke-width="3.5"/>
+    <path d="M24 10L32 18M31 31L24 36" stroke="#fff4c3"/>`,
+  chrome:`<path d="M4 13Q23 19 42 13L44 32Q24 38 3 32Z" fill="#8ca7b7"/>
+    <path d="M5 19Q23 24 42 19" stroke="#ecf8fa" stroke-width="5"/><path d="M4 31Q23 36 42 30" stroke="#507386" stroke-width="3"/>
+    <path d="M3 17L13 19L17 24L12 27L16 32L8 33L3 30ZM32 31L38 25L43 27L43 32Z" fill="#bc5328"/>
+    <path d="M22 29L24 34L29 36L24 38L22 44L20 38L15 36L20 34Z" fill="#fff49e" stroke="none"/>`,
+  chip:`<path d="M3 36L8 11Q22 6 39 11L43 36Z" fill="#259dca"/><path d="M7 32L11 14L33 12Z" fill="#81d7f0" stroke="none"/>
+    <path d="M18 16L21 23L30 18L25 25L33 30L23 28L20 34L19 28L11 30L17 25L13 21L19 23Z" fill="#def9ff" stroke="#fff"/>
+    <circle cx="21" cy="25" r="2" fill="#194b70"/>`,
+  glass:`<path d="M2 37L7 11Q22 5 39 11L44 37Z" fill="#407899"/><path d="M5 33L10 14L30 11ZM27 35L39 21L41 34Z" fill="#9adff3" stroke="none"/>
+    <path d="M23 9L17 21L25 24L13 36M25 24L32 20L41 26M17 21L9 20M25 24L31 35" stroke="#edf9ff" stroke-width="2.7"/>`,
+  belt:`<path d="M8 9Q13 4 22 9L40 26Q47 37 33 42H12Q3 41 4 30Z" fill="#182739" stroke="#8ba3b0" stroke-width="3"/>
+    <circle cx="16" cy="16" r="7" fill="#abbfc4"/><circle cx="16" cy="16" r="3" fill="#455967"/>
+    <circle cx="32" cy="32" r="9" fill="#fcb130"/><circle cx="32" cy="32" r="4" fill="#455967"/>
+    <path d="M4 25L11 28L6 32L12 38" stroke="#ffbb42" stroke-width="3"/>`,
+  radiator:`<rect x="3" y="12" rx="4" width="38" height="24" fill="#63839a"/>
+    <path d="M8 16H36M8 21H36M8 26H36M8 31H36" stroke="#c8e1e9"/>
+    <path d="M7 11V5H17M14 13V34M26 13V34" stroke="#a4b8c5" stroke-width="4"/>
+    <path d="M34 22Q20 42 34 44Q47 42 34 22Z" fill="#39dafa" stroke="#e3fcff"/>`,
+  oil:`<path d="M8 14V8H20V14H31L41 25V42H5V14Z" fill="#f5b432"/><path d="M8 7H20M24 13V7H36L40 19" stroke="#ede7cb" stroke-width="4"/>
+    <path d="M22 17Q6 37 22 38Q38 37 22 17Z" fill="#275065"/>`
+};
+function partIcon(id){
+  return `<svg class="partArt" viewBox="0 0 48 48" fill="none" stroke="#10232f" stroke-width="2"
+   stroke-linejoin="round" stroke-linecap="round" aria-hidden="true">${PART_ART[id]}</svg>`;
+}
+function toolSeal(have,done=false){
+  return `<i class="seal ${done?'fixed':have?'have':'lack'}" aria-hidden="true"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor"
+    stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"><path d="${have?'M2.8 8L6.6 11.6L13.1 4.7':'M4 4L12 12M4 12L12 4'}"/></svg></i>`;
+}
+function badge(id,have,done=false){
+  return `<span class="partIcon">${partIcon(id)}${toolSeal(have,done)}</span>`;
+}
+
+;
+// src/orders.js
+'use strict';
+// A single repair order follows a vehicle from inspection through purchase,
+// partial work and sale. None of the availability marks are baked into images.
+class OrderDesk{
+  constructor(dealer){
+    this.d=dealer;this.a=dealer.a;
+    this.line=0;this.gearBack='market';this.doneAt=null;
+  }
+  get resume(){const s=this.a.business.status;return s==='showroom'||s==='home'?s:'yard';}
+  get source(){
+    const b=this.a.business;
+    return b.car||b.lots[this.d.selected];
+  }
+  rackButton(){
+    const b=this.a.business,total=RACK.reduce((n,r)=>n+r.items.length,0);
+    return `<button data-do="tools" class="rackLink">${icon('service')} Инструменты <b>${b.tools.reduce((sum,n)=>sum+n,0)}/${total}</b></button>`;
+  }
+  summary(c,mode,slot){
+    const b=this.a.business,onMarket=mode==='lot';
+    return `<div class="faults ${mode}Row">`+c.faults.map(id=>{
+      const r=REPAIRS[id],q=repairQuote(b,c,id),tool=needTool(id);
+      const note=q.done?'Готово':q.have?'Есть инструмент':'Нужен инструмент';
+      const label=onMarket?r.short:q.done?'Готово':q.paid?'В работе':delta(q.gain);
+      return `<button class="fault ${q.done?'fixed':''} ${q.have?'':'locked'}" data-do="inspect-${slot}-${id}"
+        aria-label="${model(c.n).name}. ${r.title}. ${note}. ${tool.name}" ${mode==='focus'?'aria-pressed="'+(id===this.id)+'"':''}>
+        ${badge(id,q.have,q.done)}<span>${onMarket?'':'<b>'+r.short+'</b>'}<em>${label}</em></span></button>`;
+    }).join('')+'</div>';
+  }
+  market(l,b,title){
+    const offer=b.lots[this.d.selected],forecast=projection(b,offer);
+    const choices=b.lots.map((lot,i)=>{
+      const m=model(lot.n),hit=i===this.d.selected;
+      return `<article class="lotCard ${hit?'chosen':''}">
+        <button class="lotSelect" data-do="lot${i}" aria-pressed="${hit}">
+          <img alt="" src="${thumb(lot.n,true)}">
+          <span class="lotCaption">${m.name} ’${String(m.year).slice(-2)}</span>
+          ${lot.owned?'<i>Есть</i>':''}<b>${money(lot.price)}</b>
+          ${hit?'<i class="selectedLot">'+icon('check')+'</i>':''}</button>
+        ${this.summary(lot,'lot',i)}</article>`;
+    }).join('');
+    return title((l.rare?'Редкая · ':'')+l.type+' · '+l.engine,l.name+' ’'+String(l.year).slice(-2),
+      counter('≈ '+delta(forecast.profit),'Прогноз прибыли','value'))+
+      `<div class="legend"><span>${toolSeal(true)} Есть инструмент</span><span>${toolSeal(false)} Нужно купить</span></div>
+      <div class="duo listings">${choices}</div>
+      <div class="math"><span>Машина <b>${money(offer.price)}</b></span><i>+</i><span>Расходники <b>${money(offer.parts)}</b></span></div>`+
+      action('buy','Купить за '+money(offer.total));
+  }
+  showroom(title,gallery,specLine,ready){
+    const a=this.a,b=a.business,c=b.car,l=model(c.n);
+    const best=Math.max(...bids(c).map(q=>q.price));
+    const fixed=c.faults.filter(id=>repaired(c,id)).length;
+    const actions=ready?action('tuning','Тюнинг','paint','secondary')+
+      action('buyers','Продать'):action('resumeBase',b.status==='service'?'В сервис':'К мойке',b.status==='service'?'service':'water')+
+      action('buyers','Продать','arrow','secondary',!canOffer(b));
+    const history=ready?gallery:`<div class="parked"><span>${b.status==='service'?'Сервис':'Мойка и уход'}</span><b>${Math.floor(c.base*100)}%</b></div>`;
+    const recent=this.doneAt!=null&&a.t-this.doneAt<3200;
+    const caption=recent?'Готово · '+delta(this.added)+' к прибыли':fixed===3?'Все повреждения устранены':'Выбери ремонт';
+    return history+title(specLine,l.name,counter(delta(best-spent(c)),'Прибыль','value'))+
+      `<div class="math"><span>Вложено <b>${money(spent(c))}</b></span><span>Предлагают <b>${money(best)}</b></span></div>
+      <div class="repairRail"><div class="repairHead ${recent?'recent':''}"><span>${caption}</span><b>${fixed} из 3</b></div>
+        ${this.summary(c,'garage',0)}
+      </div>
+      ${canOffer(b)?'':'<p class="sellTip">Для продажи почини одну деталь или восстанови '+Math.round(100*CFG.market.earlySale)+'% машины</p>'}
+      <div class="sideBy">${actions}</div>`;
+  }
+  inspection(title,back){
+    const b=this.a.business,c=this.source,m=model(c.n);
+    if(!c.faults.includes(this.id))this.id=c.faults[0];
+    const id=this.id,def=REPAIRS[id],q=repairQuote(b,c,id),tool=needTool(id),own=!!b.car;
+    const balance=b.cash-(b.status==='home'?m.partsCost:own?0:c.total);
+    const missing=q.have&&!q.done&&q.price>balance;
+    const label=q.done?'Ремонт завершён':q.have?'Инструмент есть':'Нужен инструмент';
+    const value=counter(delta(q.gain),q.done?'Заработано':'К прибыли');
+    const destination=own?this.resume:'market';
+    let primary;
+    if(q.done)primary=action(destination,'К машине','check');
+    else if(!q.have)primary=action('getTool','К инструментам','service');
+    else if(b.status==='home')primary=action('buy','Начать за '+money(m.partsCost));
+    else if(!own)primary=action('buy','Купить авто за '+money(c.total));
+    else primary=action('startRepair',q.paid?'Продолжить ремонт':q.ready?'Починить за '+money(q.price):'Не хватает '+money(q.price-b.cash),'service','call',!q.ready);
+    return `<div class="inspectTitle"><small>${m.name} · ${m.year}</small><h1>${q.done?def.action+' ✓':def.title}</h1></div>
+      ${this.summary(c,'focus',this.d.selected)}
+      <div class="toolTicket ${q.have?'positive':''}">
+      ${toolSeal(q.have,q.done)}<div><small>${label}</small><b>${tool.name}</b></div>${value}</div>
+      <div class="math"><span>${q.paid?'Оплачено':'Детали'} <b>${money(def.part)}</b></span>${missing?
+        '<span class="shortage">Не хватает '+money(q.price-balance)+'</span>':
+        '<span>К цене авто <b>'+delta(def.value)+'</b></span>'}</div>
+      <div class="sideBy">${back(destination)}${primary}</div>`;
+  }
+  tools(title,back){
+    const b=this.a.business,line=this.line,branch=RACK[line],level=b.tools[line];
+    const tabs=RACK.map((r,i)=>{
+      const tier=b.tools[i],id=r.items[Math.min(tier,r.items.length-1)][2];
+      return `<button data-do="rack-${i}" aria-pressed="${line===i}">${partIcon(id)}<b>${r.title}</b><span>${r.items.map((_,j)=>'<i class="'+(j<tier?'filled':'')+'"></i>').join('')}</span></button>`;
+    }).join('');
+    const list=branch.items.map(([name,price,id],j)=>{
+      const has=level>j,now=j===level;
+      const label=REPAIRS[id]?.action||'Заменить масло';
+      return `<div class="gearTier ${has?'owned':now?'unlocks':'later'}"><i>${has?icon('check'):now?j+1:icon('lock')}</i>
+        <span><b>${name}</b><small>${label}</small></span><strong>${has?'Есть':money(price)}</strong></div>`;
+    }).join('');
+    const item=branch.items[level],budget=gearBudget(b),short=item?Math.max(0,item[1]-budget):0;
+    const complete=!item,requested=this.gearBack==='inspection'&&needTool(this.id)?.line===line;
+    const obtained=requested&&equipped(b,this.id);
+    const bought=this.purchasedLine===line;
+    const prompt=obtained?(bought?'Куплено · ':'В гараже · ')+needTool(this.id).name:
+      complete?'Все инструменты в комплекте':
+      requested&&item[2]!==this.id&&!short?'Сначала купи «'+item[0]+'»':
+      bought&&short?'Куплено · '+branch.items[level-1][0]:
+      short&&b.cash>=item[1]?'Часть денег оставлена на машину и детали':
+      short?'Не хватает '+money(item[1]-b.cash):
+      this.gearBack==='inspection'&&item[2]===this.id?'Откроется ремонт на этой машине':'Останется '+money(b.cash-item[1]);
+    const done=obtained||complete||bought&&short&&!requested;
+    const primary=done?action(this.gearBack,obtained?b.car?'К ремонту':'К осмотру':this.gearBack==='market'?'На авторынок':'К машине','check'):
+      action('upgrade-'+line+'-'+(level+1),(level?'Улучшить':'Купить')+' за '+money(item[1]),'service','call',short>0);
+    return `<div class="toolHeading"><h1>Инструменты</h1><b>${branch.title} · ${level}/${branch.items.length}</b></div>
+      <div class="rackTabs">${tabs}</div><div class="gearList">${list}</div>
+      <p class="toolNote ${short&&!done?'limited':''}" role="status">${prompt}</p>
+      <div class="sideBy">${back(this.gearBack)}${primary}</div>`;
+  }
+  park(){
+    const a=this.a,b=a.business,c=b.car,s=a.s,l=a.g.spec;
+    if(!c||!['work','service','showroom'].includes(b.status))return;
+    if(!$('#overlay').hidden)a.ui.resume();
+    a.input.releaseAll();a.stop(false);a.bay.cancel();
+    if(b.status==='work'){
+      c.base=clamp(a.g.clean)*CFG.market.cleaning;
+      a.checkpoint();
+    }
+    if(b.status==='service')c.base=CFG.market.cleaning+(1-CFG.market.cleaning)*serviceProgress(l,c.service);
+    c.active=null;
+    this.d.store();
+    a.cine={yaw:l.show,pitch:l.elevation,zoom:1};
+    s.effects.hide=true;s.U.uPolish.value=0;s.U.uWipe.value=-1;
+    s.cabin.still=false;s.cabin.replay=false;
+    s.U.uMode.value=b.status==='work'&&!workPhase(a.g)?0:1;
+    this.d.show(this.resume);
+  }
+  async base(){
+    const a=this.a,b=a.business;
+    if(b.status==='service')return a.bay.open();
+    if(b.status!=='work')return;
+    a.s.effects.hide=false;
+    a.s.U.uMode.value=0;
+    a.screenTo('game');a.idleAt=a.t+3000;
+    a.s.effects.tool.change(a.head,a.t-320);
+    a.ui.update(a.t,true);a.render(a.t,true);
+  }
+  finished(id){
+    const a=this.a,r=REPAIRS[id];
+    this.doneAt=a.t;this.added=r.value-r.part;
+    this.park();this.d.glint();a.audio.chime(1,true);
+    a.log('event','repair-complete',{id,gain:this.added});
+  }
+  async openTools(back,line){
+    const a=this.a,b=a.business;
+    if(back!=='tools')this.gearBack=back;
+    this.purchasedLine=null;
+    this.line=line??Math.max(0,RACK.findIndex((r,i)=>b.tools[i]<r.items.length));
+    const token=a.pending;
+    const from=this.d.el.querySelector('[data-do="getTool"],[data-do="tools"]');
+    const waiting=setTimeout(()=>{
+      if(from?.isConnected&&a.screen===back)from.textContent='Готовим стенд…';
+    },240);
+    try{await a.bay.prepareLift();}finally{clearTimeout(waiting);}
+    if(token!==a.pending||a.screen!==back)return;
+    this.d.show('tools');
+  }
+  async handle(cmd){
+    const d=this.d,a=this.a,b=a.business,c=b.car,s=a.screen;
+    const [name,value,id]=cmd.split('-'),k=Number(value);
+    if(name==='inspect'){
+      if(!['home','market','showroom','yard','inspection'].includes(s))return;
+      if(!c&&b.lots[k]&&d.selected!==k){
+        d.selected=k;
+        if(!await a.enter(b.lots[k].n,true,'market'))return;
+      }
+      if(!this.source?.faults.includes(id))return;
+      this.id=id;d.show('inspection');return;
+    }
+    if(name==='tools')return this.openTools(s);
+    if(name==='getTool'&&s==='inspection')return this.openTools(s,needTool(this.id).line);
+    if(name==='rack'&&s==='tools'&&RACK[k]){
+      this.line=k;d.show('tools');return;
+    }
+    if(name==='upgrade'&&s==='tools'&&k===this.line&&upgradeTool(b,k,Number(id))){
+      d.store();a.audio.phase(3,true);a.buzz([12,36,22]);
+      a.log('event','equipment',{line:k,tier:b.tools[k],cash:b.cash});
+      this.purchasedAt=a.t;this.purchasedLine=k;
+      d.show('tools');
+      return;
+    }
+    if(cmd==='startRepair'&&s==='inspection'&&beginRepair(b,this.id)){
+      d.store();a.audio.tight();a.buzz(12);
+      a.log('event','repair-start',{car:c.n,id:this.id,cash:b.cash});
+      return a.bay.open();
+    }
+    if(cmd==='resumeBase'&&s==='yard')return this.base();
+    if(s==='tools'&&cmd===this.gearBack)return d.show(cmd);
+    if(s==='inspection'&&cmd===(c?this.resume:'market'))return d.show(cmd);
+    if(cmd==='yard'&&s==='buyers'&&this.resume==='yard')return d.show('yard');
+  }
+}
+
+;
 // src/dealer.js
 'use strict';
-const DEAL_SCREENS=['home','market','showroom','tuning','buyers','deal','haggle','receipt','final'];
+const DEAL_SCREENS=['home','market','showroom','yard','inspection','tools','tuning','buyers','deal','haggle','receipt','final'];
 const digits=n=>Math.round(n).toString().replace(/\B(?=(\d{3})+(?!\d))/g,' ');
 const money=n=>(n<0?'−':'')+'$'+digits(Math.abs(n));
 const delta=n=>(n>0?'+':'')+money(n);
@@ -88395,7 +89492,7 @@ function avatar(index){
 }
 class Dealer{
   constructor(a){
-    this.a=a;this.el=$('#dealer');this.selected=0;
+    this.a=a;this.el=$('#dealer');this.selected=0;this.desk=new OrderDesk(this);
     this.el.addEventListener('click',e=>{
       const b=e.target.closest('button');
       if(!b||b.disabled||!b.dataset.do||this.busy||!DEAL_SCREENS.includes(a.screen))return;
@@ -88424,7 +89521,11 @@ class Dealer{
   async restart(){
     const a=this.a,b=a.business;
     if(!b.car)return;
-    b.car.service=newService();b.status="work";
+    if(b.car.active){
+      b.car.orders[b.car.active]=newService();
+      this.store();return a.bay.open();
+    }
+    b.car.service=newService();b.car.base=0;b.car.active=null;b.status="work";
     if(!a.demo)delete a.save.checkpoints[b.car.n];
     this.store();return a.enter(b.car.n,true,"work");
   }
@@ -88435,12 +89536,15 @@ class Dealer{
     const b=a.business;
     this.selected=0;
     const n=b.car?.n||(b.status==='market'?b.lots[0].n:b.history[0].n);
-    return a.enter(n,false,b.status);
+    const entered=await a.enter(n,false,b.status);
+    if(entered&&b.car?.active&&b.status!=='service')await a.bay.open();
+    return entered;
   }
   clearLink(){
     try{history.replaceState(null,'',location.pathname+location.search);}catch{}
   }
   deepLink(key){
+    if(/^(tools|yard|inspection|jobs|air|wheel|brake|fog|lamp|chrome|chip|glass|belt|radiator)\d*$/.test(key))return true;
     return /^(market|showroom|tuning|buyers|deal|haggle|receipt|final|compare|win|service|oil|cabin|repair|dent|battery|filter|plugs|coolant|tyres|pour|car)\d*$/.test(key);
   }
   async navigate(key){
@@ -88463,20 +89567,34 @@ class Dealer{
   }
   async tryCar(n=1,key='work'){
     const a=this.a;n=Number(n);if(!model(n))return a.g?false:this.career();
+    if(key==='tools'||key==='inspection'){
+      await this.tryCar(1,'market');
+      if(key==='tools')return this.desk.openTools('market');
+      return this.desk.handle('inspect-0-lamp');
+    }
+    if(key==='jobs'||STATIONS.includes(key)){
+      await this.tryCar(n,'showroom');
+      const b=a.business;
+      b.tools=RACK.map(r=>r.items.length);
+      if(key==='jobs'){this.show('showroom');return;}
+      b.car.faults=[key,...b.car.faults.filter(id=>id!==key)].slice(0,3);
+      if(beginRepair(b,key))return a.bay.open();
+      return false;
+    }
     a.input?.releaseAll();a.checkpoint();
     const b=a.demo=newBusiness();
-    this.selected=0;
+    this.selected=0;this.desk.doneAt=null;
     const l=model(n);
     const stage=({game:'work',level:'work',car:'work',dent:'repair',win:'showroom',oil:'service',
       filter:'service',plugs:'service',coolant:'service',tyres:'service',battery:'service',pour:'service'})[key]||key;
-    b.car={n,paid:n===1?0:l.price,parts:l.partsCost,mods:0,service:newService()};
+    b.car=lotCar({n,price:n===1?0:l.price,parts:l.partsCost,faults:faultsFor(n,n===1?0:n<=3?1:n-1)});
     b.cash=n===1?CFG.market.float-l.partsCost:Math.round(l.value*.56);
     b.status='work';
     if(stage==='service'){
-      b.status='service';
+      b.status='service';b.car.base=CFG.market.cleaning;
       b.car.service.index=Math.max(0,l.service.indexOf(({filter:'filterOut',battery:'terminals'})[key]||key));
-    }else if(!['work','cabin','repair'].includes(stage)){
-      b.car.service.index=l.service.length;b.status='showroom';
+    }else if(!['work','cabin','repair','yard'].includes(stage)){
+      b.car.service.index=l.service.length;b.status='showroom';b.car.base=1;
       if(['market','receipt','final'].includes(stage)){
         if(stage==='final'){
           b.sold=LEVELS.length-1;b.book=LEVELS.map((c,i)=>({n:i+1,price:c.value,gain:c.value-c.price-c.partsCost,mods:0}));
@@ -88487,22 +89605,24 @@ class Dealer{
         if(stage!=='receipt')leaveReceipt(b);
       }
     }
-    const scene=stage==='compare'?'showroom':stage;
+    const scene=stage==='compare'?'showroom':stage==='yard'?'work':stage;
     if(!['work','cabin','repair','service',...DEAL_SCREENS].includes(scene))return this.career();
     const loaded=await a.enter(stage==='market'?b.lots[0].n:n,true,scene);
     if(loaded&&stage==='compare')a.showcase();
+    if(loaded&&stage==='yard')this.desk.park();
     return loaded;
   }
   pose(scene){
     const a=this.a,c=a.cine;
     // The projected hull is centred between the wallet and the dealership desk.
-    a.s.pose(c.yaw,c.pitch,c.zoom,0,(this.shift??.2)-ORBIT.optics.focusY);
+    a.s.pose(c.yaw,c.pitch,c.zoom,0,(this.shift??.2)-ORBIT.optics.focusY,null,null,this.focal);
   }
   layout(){
     const box=this.el.getBoundingClientRect(),dock=this.el.querySelector('.dock');
     if(!box.height||!dock)return;
     const top=this.el.querySelector('.cashBar').getBoundingClientRect().bottom-box.top;
     const end=box.height-dock.offsetHeight;
+    this.desk.viewport={w:box.width,h:box.height,centre:(top+end)*.5,space:Math.max(92,end-top-10)};
     this.shift=clamp(1-(end+top)/box.height,.061,.455);
     if(this.a.screen==='home')this.shift-=.044;
   }
@@ -88510,9 +89630,31 @@ class Dealer{
     const a=this.a;
     a.s.U.uMods.value.set(flags&1,(flags>>1)&1,(flags>>2)&1);a.s.reflectAt=-1;
   }
+  condition(){
+    const a=this.a,b=a.business,n=a.g.num,U=a.s.U;
+    const car=[b.car,b.history[0],...b.lots].find(c=>c?.n===n);
+    const encode=(uniform,before)=>{
+      const fault=id=>car?.faults?.includes(id)&&(before||!(car.fixed?.includes(id)||repaired(car,id)));
+      uniform.value.set(fault('lamp')?1:fault('fog')?-1:0,fault('glass')?1:fault('chip')?-1:0,
+        fault('chrome')?1:0,fault('air')?1:fault('wheel')?2:fault('brake')?3:0);
+    };
+    encode(U.uFaults,false);encode(U.uOriginal,true);
+    a.s.reflectAt=-1;
+  }
   tick(t){
     const a=this.a;
-    if(!a.input?.viewHeld&&!reduceMotion&&a.screen!=='haggle'){
+    if(this.desk.doneAt!=null&&t-this.desk.doneAt>=3200){
+      this.desk.doneAt=null;
+      const status=this.el.querySelector('.repairHead.recent');
+      if(status&&a.business.car){
+        status.classList.remove('recent');
+        status.firstElementChild.textContent=a.business.car.faults.every(id=>repaired(a.business.car,id))?'Все повреждения устранены':'Выбери ремонт';
+      }
+    }
+    if(this.glide){
+      if(a.input?.viewHeld){this.glide=null;a.winYaw=a.cine.yaw;}
+      else this.focusAt(t);
+    }else if(!a.input?.viewHeld&&!reduceMotion&&!['haggle','inspection'].includes(a.screen)){
       a.cine.yaw=a.winYaw+Math.max(0,t-a.winClock)*CFG.market.turnRate;
     }
     if(a.screen==='haggle'){
@@ -88526,10 +89668,48 @@ class Dealer{
       if(f>=1)this.awardAt=null;
     }
   }
+  // Inspect the actual part on the car. Shift the lens rather than panning a
+  // flat image so the hood, glass, wheel well and reflections keep parallax.
+  inspect(scene){
+    const a=this.a,from=a.screen,l=a.g.spec,id=this.desk.id;
+    this.glide=null;
+    this.desk.lens=null;
+    if(scene==='inspection'&&['brake','belt','radiator'].includes(id)){
+      const lens=this.desk.lens={at:a.t};
+      if(!a.bay.lift)a.bay.prepareLift().then(()=>{lens.at=Math.max(lens.at,a.t-285);})
+        .catch(()=>{if(this.desk.lens===lens)this.desk.lens=null;});
+    }
+    if(scene!=='inspection'&&from!=='inspection'){this.focal=null;return;}
+    const [x,z,r,front]=l.bay,[lx,ly,lz]=l.lights;
+    const wheel=['wheel','air','brake'].includes(id),glass=['chip','glass'].includes(id);
+    const lamp=['lamp','fog'].includes(id),trim=id==='chrome';
+    const point=wheel?V3(x,r,front):glass?V3(.12,a.s.U.uPane.value.x,z*.36):
+      lamp?V3(lx,ly,lz):trim?V3(.12,ly-.222,lz):V3(.1,ly+.33,z*.72);
+    const target=scene==='inspection';
+    const yaw=target?wheel?1.13:glass?.274:lamp?.365:.5:scene==='market'?l.auction??l.show:l.show;
+    const zoom=target?(wheel?2.36:lamp?2.58:glass?2.08:1.55):1;
+    const pitch=target?(wheel?.106:glass?.27:lamp?.132:trim?.127:.474):l.elevation;
+    const ms=reduceMotion||from==='tools'||scene==='tools'?0:655;
+    this.glide={at:a.t,ms,origin:{...a.cine},old:this.focal,point,target,
+      delta:turnDistance(a.cine.yaw,yaw),zoom,pitch};
+    this.focusAt(a.t);
+  }
+  focusAt(t){
+    const a=this.a,{old,origin,point,target,at,ms,zoom,delta,pitch}=this.glide;
+    const k=ms?smooth(clamp((t-at)/ms)):1;
+    a.cine.yaw=origin.yaw+delta*k;
+    a.cine.pitch=origin.pitch+(pitch-origin.pitch)*k;
+    a.cine.zoom=origin.zoom+(zoom-origin.zoom)*k;
+    const start=old?.mix||0;
+    this.focal={point:old?old.point.clone().lerp(point,k):point,mix:start+(+target-start)*k};
+    if(k===1){
+      if(!target)this.focal=null;
+      this.glide=null;a.winClock=t+930;a.winYaw=a.cine.yaw;
+    }
+  }
   show(scene,{focus=false}={}){
     const a=this.a,b=a.business,l=a.g.spec,n=a.g.num,c=b.car;
     const isNew=scene!==a.screen;
-    const compare=scene==='showroom'||scene==='receipt';
     const balance=scene==='receipt'&&this.awardAt!=null&&!reduceMotion?b.cash-b.history[0].price:b.cash;
     const top=`<div class="cashBar">
       <button class="brand" data-do="garage" aria-label="Коллекция"><span class="race"></span>Garage<b>Flip</b></button>
@@ -88538,6 +89718,7 @@ class Dealer{
       ${iconButton('menu','gear','Меню и настройки')}
     </div>`;
     let html='',prompt='',flags=c?.mods??b.history[0]?.mods??0;
+    const desk=this.desk;
     const specLine=`${l.type} · ${l.year} · ${l.engine}`;
     const back=key=>iconButton(key,'prev','Назад');
     const title=(small,big,right='')=>`<div class="headingLine"><div><small>${small}</small><h1>${big}</h1></div>${right}</div>`;
@@ -88545,30 +89726,23 @@ class Dealer{
     const gallery=`<div class="gallery">${action('compare','До и после','compare','replay')}${iconButton('photo','camera','Осмотреть машину')}</div>`;
     if(scene==='home'){
       prompt='<div class="ribbon">Моя первая машина</div>';
-      html=title(specLine,'Фургон «Коа»',counter(money(l.value),'После ремонта','value'))+
-        '<p>Отмой и почини свой старый фургон. На вырученные деньги купишь следующую машину.</p>'+
-        `<div class="bill"><span>Твой фургон</span><b>Бесплатно</b><span>Расходники</span><b>${money(l.partsCost)}</b></div>`+
+      html=title(specLine,'Фургон «Коа»',counter(money(l.value),'После мойки и ТО','value'))+
+        `<div class="repairRail"><div class="repairHead"><span>Осмотри повреждения</span><b>Нажми на значок</b></div>
+          ${desk.summary(c,'garage',0)}</div>
+        <div class="math"><span>Твой фургон <b>Бесплатно</b></span><span>Расходники <b>${money(l.partsCost)}</b></span></div>`+
         action('buy','Начать с мойки','arrow');
     }else if(scene==='market'){
-      const offer=b.lots[this.selected];
-      flags=0;prompt='<div class="ribbon">Авторынок · '+(offer.owned?'Уже в коллекции':'Новая находка')+'</div>';
-      const choices=b.lots.map((lot,i)=>{
-        const m=model(lot.n);
-        return `<button class="lot" data-do="lot${i}" aria-pressed="${this.selected===i}">
-          <img alt="" src="${thumb(lot.n,true)}"><span>${m.name} ’${String(m.year).slice(-2)}</span>${lot.owned?'<i>Есть</i>':''}
-          <b>${money(lot.price)}</b>${this.selected===i?icon('check'):''}</button>`;
-      }).join('');
-      html=title((l.rare?'Редкая · ':'')+l.type+' · '+l.engine,l.name+' ’'+String(l.year).slice(-2),counter('≈ '+delta(offer.estimate-offer.total),'Прогноз прибыли','value'))+
-        `<p class="story">${n===1?'Ещё один «Коа». Уцелели и багажник на крыше, и доска для сёрфинга.':l.note}</p>
-         <div class="duo">${choices}</div>
-         <div class="math"><span>Машина <b>${money(offer.price)}</b></span><i>+</i><span>Детали <b>${money(offer.parts)}</b></span></div>`+
-        action('buy','Купить за '+money(offer.total));
-    }else if(scene==='showroom'){
-      const best=Math.max(...bids(c).map(q=>q.price));
-      html=gallery+title(specLine,l.name,counter(delta(best-spent(c)),'Прибыль','value'))+
-        `<div class="math"><span>Вложено <b>${money(spent(c))}</b></span><span>Предлагают <b>${money(best)}</b></span></div>
-        <div class="sideBy">${action('tuning','Улучшить','paint','secondary')}${action('buyers','Продать')}</div>`;
-      prompt='<div class="ribbon">К продаже готово</div>';
+      flags=0;prompt='<div class="ribbon">Авторынок</div>';
+      html=desk.market(l,b,title);
+    }else if(scene==='showroom'||scene==='yard'){
+      prompt='<div class="ribbon">'+(scene==='yard'?'В работе':'Мой гараж')+'</div>';
+      html=desk.showroom(title,gallery,specLine,scene==='showroom');
+    }else if(scene==='inspection'){
+      flags=c?.mods||0;
+      prompt='<div class="ribbon">'+(c?'Мой гараж':'Осмотр лота')+'</div>';
+      html=desk.inspection(title,back);
+    }else if(scene==='tools'){
+      flags=c?.mods||0;html=desk.tools(title,back);
     }else if(scene==='tuning'){
       // Start on the best affordable single change. No money changes hands until Apply.
       if(isNew||this.upgrade==null){
@@ -88598,7 +89772,7 @@ class Dealer{
       html=title('Выбери покупателя','Предложения',counter(delta(offers[this.customer].profit),'Прибыль','value'))+
         '<div class="people">'+offers.map(q=>`<button data-do="client${q.i}" aria-pressed="${q.i===this.customer}">
           ${avatar(q.i)}<span><b>${q.name} <em>· ${q.type}</em></b><small>${q.motto}</small></span><strong>${money(q.price)}</strong></button>`).join('')+'</div>'+
-        `<div class="sideBy">${back('showroom')}${action('deal','К сделке')}</div>`;
+        `<div class="sideBy">${back(desk.resume)}${action('deal','К сделке')}</div>`;
     }else if(scene==='deal'||scene==='haggle'){
       this.customer??=0;
       const offer=bids(c)[this.customer];prompt=plate;
@@ -88616,7 +89790,9 @@ class Dealer{
       }
     }else if(scene==='receipt'){
       const r=b.history[0];prompt='<div class="ribbon sold">'+icon('check')+' Продано</div>';
-      html=gallery+title('Сделка №'+r.sale+' · '+BUYERS[r.i].name,l.name,counter(delta(r.gain),'Чистая прибыль','value'))+
+      const work=r.fixed?.length?' · ремонт '+r.fixed.length+'/3':'';
+      const shots=r.base<1?`<div class="gallery">${iconButton('photo','camera','Осмотреть машину')}</div>`:gallery;
+      html=shots+title('Сделка №'+r.sale+' · '+BUYERS[r.i].name+work,l.name,counter(delta(r.gain),'Чистая прибыль','value'))+
         `<div class="ledger"><span>Покупка</span><b>${money(r.paid)}</b><span>Работы и тюнинг</span><b>${money(r.spent-r.paid)}</b>
         <span>Продажа${r.bonus?' · торг '+delta(r.bonus):''}</span><b>${money(r.price)}</b></div>
         <div class="shelf"><span>Коллекция</span>${b.book.map(x=>'<i class="'+(x?'owned':'')+'"></i>').join('')}<b>${distinct(b)} / 10</b></div>`+
@@ -88628,11 +89804,14 @@ class Dealer{
         <span>Общая прибыль</span><b class="good">${delta(b.profit)}</b></div>
         <div class="sideBy">${action('garage','Гараж','garage','secondary')}${action('next','На рынок')}</div>`;
     }
-    this.el.innerHTML=top+prompt+`<div class="dock">${html}</div>`;
-    this.mods(flags);a.winClock=a.t+1400;a.winYaw=a.cine.yaw;
-    if(isNew||focus)a.cine.zoom=1;
+    const link=['home','market','showroom','yard','inspection'].includes(scene)?desk.rackButton():'';
+    this.el.innerHTML=top+prompt+link+`<div class="dock">${html}</div>`;
+    this.mods(flags);this.condition();a.winClock=a.t+1400;a.winYaw=a.cine.yaw;
+    if((isNew||focus)&&a.screen!=='inspection')a.cine.zoom=1;
+    this.inspect(scene);
     a.screenTo(scene);this.layout();this.pose(scene);
-    a.s.frame(a.t,true);
+    if(scene==='tools'&&a.bay.lift)a.bay.lift.wall(a.t,desk);
+    else a.s.frame(a.t,true);
     if(scene==='market')binary(model(b.lots[1-this.selected].n).file+'.glb').catch(()=>{});
   }
   async command(cmd){
@@ -88648,12 +89827,17 @@ class Dealer{
       a.cine.zoom=1;
       return a.showcase(a.t,true,false);
     }
-    if(cmd==='buy'&&(s==='home'||s==='market')){
+    if(cmd==='buy'&&(s==='home'||s==='market'||s==='inspection'&&(!c||b.status==='home'))){
       const n=a.g.num;
       if(!buyCar(b,n))return;
-      this.store();a.log('event','purchase',{n,paid:spent(b.car),cash:b.cash});
+      this.desk.doneAt=null;this.store();a.log('event','purchase',{n,paid:spent(b.car),cash:b.cash});
       a.audio.tight();a.buzz(23);
-      return a.enter(n,true,'work');
+      const entered=await a.enter(n,true,'work');
+      if(s==='inspection'&&entered){
+        this.desk.park();
+        this.show('inspection');
+      }
+      return entered;
     }
     if(cmd.startsWith('lot')&&s==='market'&&b.lots[i]){
       if(this.selected===i)return;
@@ -88678,6 +89862,7 @@ class Dealer{
     if((cmd==='sell'&&s==='deal')||(cmd==='strike'&&s==='haggle')){
       const result=sellCar(b,this.customer,cmd==='sell'?null:needle(a.t-this.offerAt));
       if(!result)return;
+      if(!a.demo)delete a.save.checkpoints[result.n];
       this.store();this.awardAt=a.t;
       a.fx('payment',CFG.market.payMs);a.audio.chime(1,true);a.buzz([20,75,31]);
       a.log('event','sale',result);this.show('receipt');this.glint();
@@ -88694,7 +89879,9 @@ class Dealer{
       this.selected=0;
       return a.enter(b.lots[0].n,true,'market');
     }
-    if(b.status==='showroom'&&['tuning','buyers','deal','haggle','showroom'].includes(cmd))this.show(cmd);
+    if(canOffer(b)&&['buyers','deal','haggle'].includes(cmd))return this.show(cmd);
+    if(b.status==='showroom'&&['tuning','showroom'].includes(cmd))return this.show(cmd);
+    return this.desk.handle(cmd);
   }
   glint(){
     const a=this.a,g=a.g,now=a.t;
